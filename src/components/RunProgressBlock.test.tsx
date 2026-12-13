@@ -7,7 +7,7 @@ import { createAgentThread, startThreadTurn, type AgentTurn } from '../lib/agent
 import { createUnknownDeviceState } from '../lib/deviceState'
 import { APP_COPY } from '../lib/appCopy'
 import { AppProvider } from './AppContext'
-import { RunProgressBlock } from './RunProgressBlock'
+import { RunProgressBlock, type RunProgressOutcome } from './RunProgressBlock'
 
 afterEach(cleanup)
 
@@ -44,6 +44,7 @@ function makeTurn(index: number, usage?: { inputTokens: number; outputTokens: nu
 
 function renderBlock(props: {
   active?: boolean
+  outcome?: RunProgressOutcome
   turns: AgentTurn[]
   onOpenRunLog?: () => void
 }) {
@@ -54,6 +55,7 @@ function renderBlock(props: {
         active={props.active ?? false}
         finishedAt={7000}
         onOpenRunLog={onOpenRunLog}
+        outcome={props.outcome}
         startedAt={1000}
         turns={props.turns}
       />
@@ -84,5 +86,30 @@ describe('RunProgressBlock', () => {
     expect(screen.getByText('450 tokens')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'View process' }))
     expect(onOpenRunLog).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not give a run that stopped short the green "done" check', () => {
+    const turns = [makeTurn(1), makeTurn(2)]
+
+    // No outcome from the caller: the last step succeeded, so it reads as done.
+    const first = render(
+      <AppProvider value={{ copy: APP_COPY['en-US'], locale: 'en-US' }}>
+        <RunProgressBlock active={false} onOpenRunLog={vi.fn()} turns={turns} />
+      </AppProvider>,
+    )
+    expect(first.container.querySelector('.run-progress-summary-icon.success')).toBeTruthy()
+    first.unmount()
+
+    // Paused / stopped / waiting on the user: not done, not failed either.
+    renderBlock({ outcome: 'unfinished', turns })
+    expect(document.querySelector('.run-progress-summary-icon.unfinished')).toBeTruthy()
+    expect(document.querySelector('.run-progress-summary-icon.success')).toBeNull()
+  })
+
+  it('marks a run that ended in an error as failed even when its last step succeeded', () => {
+    renderBlock({ outcome: 'failed', turns: [makeTurn(1)] })
+
+    expect(document.querySelector('.run-progress-summary-icon.failed')).toBeTruthy()
+    expect(document.querySelector('.run-progress-summary-icon.success')).toBeNull()
   })
 })

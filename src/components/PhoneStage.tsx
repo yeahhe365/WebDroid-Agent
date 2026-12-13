@@ -458,7 +458,7 @@ function DeviceDock({
         </span>
       </div>
       <p className="device-dock-eyebrow">{copy.deviceDockEyebrow}</p>
-      <h3 className="device-dock-title">{isBusy ? label : copy.deviceDockTitle}</h3>
+      <h2 className="device-dock-title">{isBusy ? label : copy.deviceDockTitle}</h2>
       <p className="device-dock-body">
         {isBusy ? copy.deviceDockConnectingBody : copy.deviceDockBody}
       </p>

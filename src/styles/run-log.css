@@ -16,6 +16,7 @@
 }
 
 .log-list {
+  align-content: start;
   display: grid;
   gap: var(--space-3);
   margin-top: var(--space-3);
@@ -91,6 +92,19 @@
 .log-entry-media {
   display: flex;
   justify-content: flex-end;
+}
+
+/* On a narrow screen the 106px thumbnail left the text about 100px, which broke
+   code blocks into one word per line. Stack the thumbnail under the text instead. */
+@media (max-width: 560px) {
+  .log-entry-body {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-2);
+  }
+
+  .log-entry-media {
+    justify-content: flex-start;
+  }
 }
 
 .log-entry.ok {
@@ -188,8 +202,13 @@
   width: 106px;
 }
 
-.log-screenshot-button:hover {
+.log-screenshot-button:hover:not(:disabled) {
+  background: var(--phone-screen);
   box-shadow: var(--shadow-md);
+}
+
+.log-screenshot-button:active:not(:disabled) {
+  background: var(--phone-screen);
 }
 
 .log-screenshot-button img {

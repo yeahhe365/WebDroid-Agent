@@ -135,6 +135,82 @@ function loadLegacySettings(storage: SettingsStorage): AppSettings {
 
 export type SettingsExportEnvelope = ExportEnvelope<AppSettings>
 
+/**
+ * Keys that only an exported settings file (or a hand-written equivalent) carries.
+ * Used to tell "this is not a settings file" apart from "this settings file omits
+ * a field", because normalizeSettings fills every gap from DEFAULT_SETTINGS and
+ * would otherwise silently reset the whole app when the wrong file is picked.
+ */
+const SETTINGS_SIGNATURE_KEYS = [
+  'actionProtocol',
+  'modelConfig',
+  'maxSteps',
+  'themeMode',
+  'languageMode',
+  'safetyStrictness',
+  'disabledActionTools',
+  'confirmSensitiveActions',
+  'unrestrictedMode',
+  'memoryEnabled',
+  'streamResponses',
+  'actionSettleMs',
+] as const
+
+function looksLikeSettingsRecord(value: Record<string, unknown>): boolean {
+  return SETTINGS_SIGNATURE_KEYS.some((key) => key in value)
+}
+
+/**
+ * Parses an imported settings file. Returns null when the payload is not a
+ * settings file at all, so the caller can report an invalid file instead of
+ * applying a full set of defaults over the user's current configuration.
+ */
+export function parseSettingsFile(value: unknown): AppSettings | null {
+  if (!isRecord(value)) {
+    return null
+  }
+
+  if (value.type === 'webdroid-agent-settings') {
+    return isRecord(value.data) ? normalizeSettings(value.data) : null
+  }
+
+  return looksLikeSettingsRecord(value) ? normalizeSettings(value) : null
+}
+
+/**
+ * Settings that another tab just wrote, ready to apply here, or null when the
+ * storage event is not about our settings key or carries nothing usable.
+ *
+ * Two tabs used to overwrite each other: this tab saves its whole in-memory state
+ * on every change, so a tab that merely held an older copy would silently revert a
+ * setting changed in the other one (reproduced: theme set in tab A, maxSteps edited
+ * in tab B, theme back to "system"). Applying the other tab's write first avoids it.
+ *
+ * It goes through mergeImportedSettings, so it can only tighten security: a write
+ * from another tab can never switch on unrestricted mode, turn off sensitive-action
+ * confirmation, relax strictness, or blank the API key held here.
+ */
+export function readSettingsFromStorageEvent(
+  event: { key: string | null; newValue: string | null },
+  current: AppSettings,
+): AppSettings | null {
+  if (event.key !== SETTINGS_KEY || !event.newValue) {
+    return null
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(event.newValue)
+  } catch {
+    return null
+  }
+  if (!isRecord(parsed) || !looksLikeSettingsRecord(parsed)) {
+    return null
+  }
+
+  return mergeImportedSettings(current, normalizeSettings(parsed))
+}
+
 export function parseSettingsImport(value: unknown): AppSettings {
   if (!isRecord(value)) {
     return DEFAULT_SETTINGS

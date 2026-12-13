@@ -140,10 +140,14 @@ function InstalledAppsPanel({
   const trimmedAppSearch = appSearch.trim()
   const normalizedAppSearch = trimmedAppSearch.toLowerCase()
   const visibleApps = filterInstalledApps(installedApps, normalizedAppSearch)
+  // With no phone attached an empty list means "nothing to show yet", not "the
+  // phone has no apps", so say what is actually missing.
   const emptyMessage =
     installedApps.length > 0 && trimmedAppSearch
       ? copy.noAppSearchResults(trimmedAppSearch)
-      : copy.noInstalledApps
+      : !connected && installedApps.length === 0
+        ? copy.noInstalledAppsDisconnected
+        : copy.noInstalledApps
 
   return (
     <section className="installed-app-panel" aria-label={copy.installedApps}>

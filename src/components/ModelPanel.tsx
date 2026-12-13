@@ -3,6 +3,7 @@ import { Eye, EyeOff } from 'lucide-react'
 import { IconThinking, ModelProviderIcon } from './icons'
 import type { AppCopy } from '../lib/appCopy'
 import { isActionProtocol, type ActionProtocol } from '../lib/actionProtocol'
+import { isValidBaseUrl } from '../lib/baseUrlValidation'
 import type { ModelConnectionTestResult } from '../lib/modelConnectionTest'
 import {
   DEFAULT_QWEN_THINKING_BUDGET,
@@ -81,7 +82,13 @@ export function ModelPanel({
   ]
   const missingModelFields = requiredModelFields.filter(({ value }) => value.trim().length === 0)
   const missingModelFieldKeys = new Set(missingModelFields.map(({ key }) => key))
-  const modelConfigurationReady = missingModelFields.length === 0
+  // A filled-in but unusable Base URL is not "Ready": without this the panel claimed
+  // Ready and the run then refused to start.
+  const baseUrlInvalid = modelConfig.baseUrl.trim().length > 0 && !isValidBaseUrl(modelConfig.baseUrl)
+  if (baseUrlInvalid) {
+    missingModelFieldKeys.add('baseUrl')
+  }
+  const modelConfigurationReady = missingModelFields.length === 0 && !baseUrlInvalid
   const modelHeadingStatusLabel = modelConfigurationReady
     ? copy.modelConfigurationReadyShort
     : copy.modelConfigurationRequiredNextShort
@@ -135,7 +142,7 @@ export function ModelPanel({
 
   return (
     <>
-      <div className="config-section-heading">
+      <div className="config-section-heading config-section-heading--model">
         <div className="panel-title">
           <ModelProviderIcon
             provider={modelConfig.provider ?? providerValue}
@@ -146,9 +153,9 @@ export function ModelPanel({
           <h2>{copy.model}</h2>
         </div>
         <span className={`config-section-badge ${modelHeadingStatusTone}`}>
-          {modelConfig.model.trim() || copy.noModel}
+          <span className="config-section-badge-name">{modelConfig.model.trim() || copy.noModel}</span>
           <span className="config-section-badge-sep">·</span>
-          {modelHeadingStatusLabel}
+          <span className="config-section-badge-status">{modelHeadingStatusLabel}</span>
         </span>
       </div>
       <div className="model-box">
@@ -157,6 +164,7 @@ export function ModelPanel({
             {missingModelFields
               .map((field) => copy.modelConfigurationFieldRequired(field.label))
               .join(' ')}
+            {baseUrlInvalid ? ` ${copy.modelBaseUrlInvalid}` : ''}
           </p>
         )}
         <details className="model-details">

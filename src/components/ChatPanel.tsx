@@ -35,6 +35,7 @@ import { Button, IconButton } from './primitives'
 import { LazyMarkdownContent } from './LazyMarkdownContent'
 import { lazyWithRetry } from '../lib/lazyWithRetry'
 import { PendingActionCard } from './PendingActionCard'
+import type { RunProgressOutcome } from './RunProgressBlock'
 
 type ChatPanelProps = {
   activeThreadId: string
@@ -412,6 +413,7 @@ export function ChatPanel({
                     <RunProgressBlock
                       active={isBusy && isLatestRun}
                       onOpenRunLog={onOpenRunLog}
+                      outcome={isLatestRun ? runOutcome(sessionSummary?.status) : undefined}
                       startedAt={isLatestRun ? sessionSummary?.runStartedAt : undefined}
                       finishedAt={isLatestRun ? sessionSummary?.runFinishedAt : undefined}
                       turns={item.turns}
@@ -612,6 +614,21 @@ function shouldShowSessionSummary(summary: AgentSessionSummary) {
     summary.pendingUserMessageCount > 0 ||
     summary.contextCompactedThroughStep > 0
   )
+}
+
+/** The latest run's outcome from the thread status; undefined lets the block decide. */
+function runOutcome(status: AgentSessionSummary['status'] | undefined): RunProgressOutcome | undefined {
+  switch (status) {
+    case 'error':
+      return 'failed'
+    case 'paused':
+    case 'stopped':
+    case 'awaiting_review':
+    case 'awaiting_takeover':
+      return 'unfinished'
+    default:
+      return undefined
+  }
 }
 
 function formatSessionStatus(status: AgentSessionSummary['status'], copy: AppCopy) {

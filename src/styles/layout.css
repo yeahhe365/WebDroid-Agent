@@ -545,7 +545,8 @@ button.status:focus-visible {
 }
 
 .config-drawer-backdrop {
-  background: rgba(9, 12, 20, 0.42);
+  --scrim-bg: rgba(9, 12, 20, 0.42);
+  background: var(--scrim-bg);
   border: 0;
   cursor: pointer;
   inset: 0;
@@ -590,7 +591,8 @@ button.status:focus-visible {
 }
 
 .inspect-drawer-backdrop {
-  background: rgba(9, 12, 20, 0.36);
+  --scrim-bg: rgba(9, 12, 20, 0.36);
+  background: var(--scrim-bg);
   border: 0;
   cursor: pointer;
   inset: 0;

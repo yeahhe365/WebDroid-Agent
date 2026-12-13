@@ -27,7 +27,7 @@ import {
   loadSettings,
   mergeImportedSettings,
   normalizeMaxSteps,
-  parseSettingsImport,
+  parseSettingsFile,
   type AppSettings,
 } from './lib/settings'
 import { createDefaultActionToolRegistry, type ActionToolName } from './lib/toolRegistry'
@@ -53,6 +53,8 @@ import { useBusyTask } from './hooks/useBusyTask'
 import { useBusyTaskDocumentTitle } from './hooks/useBusyTaskDocumentTitle'
 import { useDocumentPreferences } from './hooks/useDocumentPreferences'
 import { useLocalResourcesState } from './hooks/useLocalResourcesState'
+import { useCrossTabSettings } from './hooks/useCrossTabSettings'
+import { useOpenOverlayCount } from './hooks/useOpenOverlayCount'
 import { usePersistedSettings } from './hooks/usePersistedSettings'
 import { useRepositoryStats } from './hooks/useRepositoryStats'
 import { useRunLog } from './hooks/useRunLog'
@@ -425,7 +427,12 @@ function App() {
   )
   useDocumentPreferences(themeMode, activeLocale)
   useBusyTaskDocumentTitle(busyTask)
-  usePersistedSettings(currentSettings)
+  usePersistedSettings(currentSettings, undefined, () => {
+    pushToast({ tone: 'warn', title: copy.settingsNotSaved, durationMs: 12000 })
+  })
+  // Another tab's settings write must land here before our next save, or this tab's
+  // stale copy overwrites it.
+  useCrossTabSettings(currentSettings, applySettings)
   const modalOverlayOpen =
     settingsOpen ||
     configSidebarOpen ||
@@ -599,19 +606,24 @@ function App() {
     setConfigSidebarOpen((current) => !current)
   }, [])
   const handleOpenConfig = useCallback(() => {
+    // The drawer only exists inside the workspace branch. Opening it from the setup
+    // page used to flip aria-expanded and render nothing, leaving a dead toggle.
+    dismissSetup()
     setSettingsOpen(false)
     setTutorialOpen(false)
     setRunLogOpen(false)
     setHistorySidebarOpen(false)
     setConfigSidebarOpen((current) => !current)
-  }, [])
+  }, [dismissSetup])
   const handleToggleInspect = useCallback(() => {
+    // Same as handleOpenConfig: the run-log drawer lives in the workspace branch.
+    dismissSetup()
     setSettingsOpen(false)
     setTutorialOpen(false)
     setConfigSidebarOpen(false)
     setHistorySidebarOpen(false)
     setRunLogOpen((current) => !current)
-  }, [])
+  }, [dismissSetup])
   const handleSelectWorkspaceTab = useCallback((tab: WorkspaceTab) => {
     setWorkspaceTab(tab)
   }, [])
@@ -738,7 +750,13 @@ function App() {
     if (parsed === null) {
       return
     }
-    applySettings(mergeImportedSettings(currentSettings, parseSettingsImport(parsed)))
+    const importedSettings = parseSettingsFile(parsed)
+    if (!importedSettings) {
+      addLog({ tone: 'warn', title: copy.importInvalidFile })
+      pushToast({ tone: 'warn', title: copy.importInvalidFile })
+      return
+    }
+    applySettings(mergeImportedSettings(currentSettings, importedSettings))
     addLog({ tone: 'info', title: copy.settingsImported })
     pushToast({ tone: 'ok', title: copy.settingsImported })
   }
@@ -836,17 +854,20 @@ function App() {
 
   // Escape is owned by the top-most overlay (see overlayStack). Bare Escape no
   // longer stops an agent run; the explicit Stop controls remain available.
-  const shortcutBlockedByModal =
-    settingsOpen ||
-    tutorialOpen ||
-    historySidebarOpen ||
-    clearHistoryConfirmOpen ||
-    sensitiveActionRequest !== null
+  // Every modal and drawer registers an overlay layer, including the ones owned by
+  // child components (installed apps, screenshot lightbox, fullscreen preview). This
+  // is the authoritative "something is open" signal; the old hand-written list of
+  // flags missed those, so the shortcuts fired straight through them.
+  const openOverlays = useOpenOverlayCount()
+  // The config drawer and the run-log drawer are overlays themselves, and their own
+  // shortcut must still be able to close them.
+  const overlaysBlockingConfigToggle = openOverlays - (configSidebarOpen ? 1 : 0)
+  const overlaysBlockingRunLogToggle = openOverlays - (runLogOpen ? 1 : 0)
 
   useHotkeys([
     {
       handler: () => {
-        if (!shortcutBlockedByModal && !configSidebarOpen && !runLogOpen) {
+        if (openOverlays === 0) {
           focusChatComposer()
         }
       },
@@ -855,7 +876,7 @@ function App() {
     },
     {
       handler: () => {
-        if (!shortcutBlockedByModal) {
+        if (overlaysBlockingConfigToggle === 0) {
           handleToggleConfigSidebar()
         }
       },
@@ -864,7 +885,7 @@ function App() {
     },
     {
       handler: () => {
-        if (!shortcutBlockedByModal && !configSidebarOpen) {
+        if (overlaysBlockingRunLogToggle === 0) {
           handleToggleInspect()
         }
       },

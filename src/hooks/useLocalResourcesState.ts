@@ -50,11 +50,18 @@ export function useLocalResourcesState() {
     }
   }, [])
 
-  useEffect(() => saveAppCards(appCards), [appCards])
+  // These run on mount, so a refused write (full quota, storage disabled) must not
+  // throw: React would hand it to the root error boundary and the app would fail to
+  // start on every load. The values stay in memory and simply do not persist.
+  useEffect(() => {
+    saveAppCards(appCards)
+  }, [appCards])
   useEffect(() => {
     void saveSecretRecords(secretRecords)
   }, [secretRecords])
-  useEffect(() => saveCustomToolDefinitions(customTools), [customTools])
+  useEffect(() => {
+    saveCustomToolDefinitions(customTools)
+  }, [customTools])
 
   function updateAppCardsJson(value: string) {
     setAppCardsJson(value)

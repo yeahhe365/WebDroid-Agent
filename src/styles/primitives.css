@@ -175,6 +175,18 @@ button:focus-visible {
   outline: none;
 }
 
+/* Drawer scrims are <button>s so a click dismisses them. The generic hover,
+   active and focus treatment above would swap their translucent overlay for an
+   opaque fill that blanks the whole panel underneath, so pin them to their own
+   colour. */
+.chat-history-backdrop:is(:hover, :active, :focus-visible):not(:disabled),
+.config-drawer-backdrop:is(:hover, :active, :focus-visible):not(:disabled),
+.inspect-drawer-backdrop:is(:hover, :active, :focus-visible):not(:disabled) {
+  background: var(--scrim-bg);
+  border-color: transparent;
+  box-shadow: none;
+}
+
 button:disabled {
   cursor: not-allowed;
   opacity: 0.45;
@@ -195,6 +207,10 @@ button.primary:hover:not(:disabled) {
 button.primary:disabled {
   background: var(--primary-muted);
   border-color: var(--primary-muted);
+  color: var(--on-primary-muted);
+  /* The pale fill already says "not now"; the global 45% wash made the label
+     unreadable (1.97:1). Same choice as .chat-send:disabled. */
+  opacity: 1;
 }
 
 button.secondary {

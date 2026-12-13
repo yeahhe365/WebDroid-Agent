@@ -1,5 +1,7 @@
 import { isAdbKeyboardInstalled } from '../adapters/adbKeyboard'
 import type { DeviceBackend, DeviceInfo, DeviceScreenshot, DeviceState } from '../adapters/deviceTypes'
+import { describeCspBlock, installCspViolationTracking, wasBlockedByCspAfterFailure } from './cspBlocked'
+import { describeBaseUrlProblem } from './baseUrlValidation'
 import { normalizeBaseUrl } from './openAiClient'
 import type { ModelConfig } from './openAiTypes'
 import type { ModelConnectionTestResult } from './modelConnectionTest'
@@ -189,7 +191,10 @@ export async function runDeviceDoctor({
         ),
   )
 
+  const baseUrlProblem = modelConfigReady ? describeBaseUrlProblem(modelConfig.baseUrl) : null
+
   if (modelConfigReady) {
+    installCspViolationTracking()
     try {
       if (probeModel) {
         const probe = await probeModel(modelConfig)
@@ -202,6 +207,17 @@ export async function runDeviceDoctor({
                 probe.message,
                 'Check the Base URL, API key, model name, and proxy configuration.',
               ),
+        )
+      } else if (baseUrlProblem) {
+        // This request carries the API key, so a relative Base URL would post it to
+        // this app's own origin. Say so instead of doing that.
+        results.push(
+          error(
+            'model_api',
+            'Model API',
+            baseUrlProblem,
+            'Use the full URL including http:// or https://.',
+          ),
         )
       } else {
         const response = await fetcher(`${normalizeBaseUrl(modelConfig.baseUrl)}/models`, {
@@ -221,14 +237,28 @@ export async function runDeviceDoctor({
         )
       }
     } catch (caught) {
-      results.push(
-        error(
-          'model_api',
-          'Model API',
-          describeError(caught),
-          'If this is a browser CORS failure, use an API endpoint that allows web requests.',
-        ),
-      )
+      // A CSP block rejects fetch exactly like a CORS failure or an outage, and the
+      // CORS hint below would send the user to the wrong place. The violation event
+      // is what tells them apart.
+      if (await wasBlockedByCspAfterFailure(modelConfig.baseUrl)) {
+        results.push(
+          error(
+            'model_api',
+            'Model API',
+            describeCspBlock(modelConfig.baseUrl),
+            'This is a deployment setting, not a problem with your key or the provider.',
+          ),
+        )
+      } else {
+        results.push(
+          error(
+            'model_api',
+            'Model API',
+            describeError(caught),
+            'If this is a browser CORS failure, use an API endpoint that allows web requests.',
+          ),
+        )
+      }
     }
   } else {
     results.push(skipped('model_api', 'Model API', 'Model config is incomplete.'))

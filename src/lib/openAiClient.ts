@@ -6,6 +6,7 @@ import {
   readJsonOrUndefined,
   readStreamingAssistantText,
 } from './openAiResponse'
+import { assertValidBaseUrl } from './baseUrlValidation'
 import { OpenAiClientError } from './openAiErrors'
 import { buildRepairTask, fetchWithRetry } from './httpRetry'
 import { withModelRequestTimeout } from './modelRequestTimeout'
@@ -78,6 +79,9 @@ export function createOpenAiClient(
     payload: ChatCompletionPayload,
   ) {
     const proxyUrl = options.proxyUrl?.trim()
+    // A relative Base URL is never usable: without a proxy it would send the API key to
+    // this app's own origin, and with a proxy the server cannot resolve it either.
+    assertValidBaseUrl(request.baseUrl)
     const url = proxyUrl || `${normalizeBaseUrl(request.baseUrl)}/chat/completions`
 
     return withModelRequestTimeout(

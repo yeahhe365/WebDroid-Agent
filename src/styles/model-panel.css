@@ -8,6 +8,26 @@
   margin: 0 2px;
 }
 
+/* The shared heading reserves at most 116px for its badge and clips the END of it,
+   so a longer model name ("gemini-3.5-flash") pushed the Ready/Setup status out and
+   left a dangling dot. Here the title column hugs its content, the badge takes the
+   rest, and only the model name gives way. */
+.config-section-heading.config-section-heading--model {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.config-section-badge-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.config-section-badge-sep,
+.config-section-badge-status {
+  flex: 0 0 auto;
+}
+
 .model-config-status-help {
   color: var(--text-muted);
   font-size: var(--text-sm);

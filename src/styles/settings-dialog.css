@@ -183,10 +183,6 @@
   white-space: nowrap;
 }
 
-.settings-tab-compact-label {
-  display: none;
-}
-
 .settings-tab-button:hover:not(:disabled) {
   background: var(--surface-muted);
   color: var(--text);
@@ -194,6 +190,12 @@
 }
 
 .settings-tab-button.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-soft-text);
+}
+
+/* Hovering the tab you just clicked must not strip its active colours. */
+.settings-tab-button.is-active:hover:not(:disabled) {
   background: var(--accent-soft);
   color: var(--accent-soft-text);
 }
@@ -923,6 +925,15 @@
     width: 100%;
   }
 
+  /* Half-width cells: wrap a long name ("Data management" at 320px) onto a second
+     line rather than cutting it off with an ellipsis. */
+  .settings-tab-button span {
+    line-height: var(--leading-snug);
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    white-space: normal;
+  }
+
   .settings-tab-button.is-active::before {
     bottom: 0;
     height: 3px;
@@ -931,14 +942,6 @@
     top: auto;
     transform: none;
     width: auto;
-  }
-
-  .settings-tab-full-label {
-    display: none;
-  }
-
-  .settings-tab-compact-label {
-    display: inline;
   }
 
   .settings-tab-button.is-active {

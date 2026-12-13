@@ -274,6 +274,11 @@
   color: var(--danger);
 }
 
+.run-progress-summary-icon.unfinished {
+  background: var(--surface-muted);
+  color: var(--text-soft);
+}
+
 .run-progress-link {
   background: transparent;
   border: 0;

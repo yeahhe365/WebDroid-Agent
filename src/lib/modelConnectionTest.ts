@@ -1,3 +1,5 @@
+import { describeBaseUrlProblem } from './baseUrlValidation'
+import { describeCspBlock, installCspViolationTracking, wasBlockedByCspAfterFailure } from './cspBlocked'
 import { withModelRequestTimeout } from './modelRequestTimeout'
 import { formatApiError, readJsonOrUndefined } from './openAiResponse'
 import { normalizeBaseUrl } from './openAiClient'
@@ -42,6 +44,14 @@ export async function testModelConnection({
   if (!baseUrl || !apiKey || !model) {
     return { ok: false, message: 'Base URL, API key and model are required.' }
   }
+  // Checked here as well so "Test connection" explains the mistake instead of
+  // reporting a 404 from this app's own origin (or an unresolvable host server-side).
+  const baseUrlProblem = describeBaseUrlProblem(baseUrl)
+  if (baseUrlProblem) {
+    return { ok: false, message: baseUrlProblem }
+  }
+
+  installCspViolationTracking()
 
   try {
     const response = await withModelRequestTimeout(
@@ -107,6 +117,11 @@ export async function testModelConnection({
     await readJsonOrUndefined(response)
     return { ok: true, message: model }
   } catch (caught) {
+    // "Test connection" is the first place a blocked endpoint shows up, so name the
+    // CSP block here too instead of reporting a generic fetch failure.
+    if (await wasBlockedByCspAfterFailure(baseUrl)) {
+      return { ok: false, message: describeCspBlock(baseUrl) }
+    }
     return {
       ok: false,
       message: caught instanceof Error ? caught.message : String(caught),

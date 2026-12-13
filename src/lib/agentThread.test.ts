@@ -252,6 +252,21 @@ describe('agent thread model', () => {
     expect(isAgentThread({ id: 'x', turns: [], messages: [], status: 'idle', createdAt: 1, updatedAt: 1 })).toBe(true)
   })
 
+  it('fills collections that an older export never wrote', () => {
+    // A file from an older build can lack `events`/`pendingUserMessages`; the app
+    // iterates them unguarded, so importing it used to throw while summarizing.
+    const legacy = { id: 'legacy', status: 'done', turns: [], messages: [], createdAt: 1, updatedAt: 2 }
+    const [thread] = parseChatHistoryImport({ type: 'webdroid-agent-chat-history', data: { threads: [legacy] } })
+
+    expect(thread).toBeTruthy()
+    for (const key of ['events', 'pendingUserMessages', 'history', 'memory', 'screenshotReferences'] as const) {
+      expect(Array.isArray(thread[key])).toBe(true)
+    }
+    expect(thread.id).toBe('legacy')
+    // The original object is not mutated, so re-exporting stays predictable.
+    expect((legacy as Record<string, unknown>).events).toBeUndefined()
+  })
+
   it('parses chat history imports from envelope or bare arrays', () => {
     const threadA = createAgentThread('Task A', { id: 'thread-a', now: 1000 })
     const threadB = createAgentThread('Task B', { id: 'thread-b', now: 2000 })

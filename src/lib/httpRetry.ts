@@ -1,3 +1,6 @@
+import { describeCspBlock, installCspViolationTracking, wasBlockedByCspAfterFailure } from './cspBlocked'
+import { OpenAiClientError } from './openAiErrors'
+
 export type RetryOptions = {
   retryDelaysMs: readonly number[]
   signal?: AbortSignal
@@ -10,6 +13,8 @@ export async function fetchWithRetry(
   init: RequestInit,
   { retryDelaysMs, signal, label = 'request' }: RetryOptions,
 ) {
+  installCspViolationTracking()
+
   for (let attempt = 0; ; attempt += 1) {
     try {
       const response = await fetcher(url, init)
@@ -18,6 +23,11 @@ export async function fetchWithRetry(
       }
       await discardResponseBody(response)
     } catch (caught) {
+      // A CSP block surfaces as an ordinary fetch failure. Name it, otherwise it is
+      // indistinguishable from an outage and the user debugs the wrong thing.
+      if (!isAbortError(caught) && (await wasBlockedByCspAfterFailure(url))) {
+        throw new OpenAiClientError(describeCspBlock(url))
+      }
       if (isAbortError(caught) || attempt >= retryDelaysMs.length) {
         throw caught
       }

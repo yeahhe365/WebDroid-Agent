@@ -46,4 +46,15 @@ describe('withModelRequestTimeout', () => {
       withModelRequestTimeout(async () => 'ok', { timeoutMs: 10 }),
     ).resolves.toBe('ok')
   })
+
+  it('detaches its parent abort listener once the run settles', async () => {
+    // A lingering listener would abort a shared controller on every later run.
+    const parent = new AbortController()
+    const remove = vi.spyOn(parent.signal, 'removeEventListener')
+    await withModelRequestTimeout(async () => 'ok', {
+      signal: parent.signal,
+      timeoutMs: 5000,
+    })
+    expect(remove).toHaveBeenCalledWith('abort', expect.any(Function))
+  })
 })

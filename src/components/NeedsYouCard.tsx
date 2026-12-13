@@ -12,7 +12,7 @@ import {
 } from 'lucide-react'
 import type { TakeOverKind } from '../lib/actionTypes'
 import type { AgentThreadStatus, ReviewKind } from '../lib/agentThread'
-import type { AppCopy } from '../lib/appCopy'
+import { APP_COPY, type AppCopy } from '../lib/appCopy'
 import type { FailureClass } from '../lib/failureTaxonomy'
 import { needsYouKind, type NeedsYouKind } from '../lib/needsYou'
 import { useAppCopy } from './AppContext'
@@ -75,7 +75,9 @@ export function NeedsYouCard({
           <Icon size={17} />
         </span>
         <div className="needs-you-heading">
-          <span className="needs-you-eyebrow">{view.eyebrow}</span>
+          {view.eyebrow === view.title ? null : (
+            <span className="needs-you-eyebrow">{view.eyebrow}</span>
+          )}
           <h3>{view.title}</h3>
         </div>
       </div>
@@ -94,8 +96,17 @@ export function NeedsYouCard({
   )
 }
 
+// The run controller records these as the thread's status message when the user
+// pauses or stops. They only repeat the card's title, so they must not shadow the
+// card's own guidance. Compared across locales because a restored thread keeps the
+// language it was saved in.
+const GENERIC_STATUS_MESSAGES: ReadonlySet<string> = new Set(
+  Object.values(APP_COPY).flatMap((localeCopy) => [localeCopy.runPaused, localeCopy.runStopped]),
+)
+
 function needsYouView(kind: NeedsYouKind, copy: AppCopy, message?: string) {
-  const fallback = message?.trim()
+  const trimmed = message?.trim()
+  const fallback = trimmed && !GENERIC_STATUS_MESSAGES.has(trimmed) ? trimmed : undefined
   switch (kind) {
     case 'login':
       return {

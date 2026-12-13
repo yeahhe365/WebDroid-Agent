@@ -83,7 +83,6 @@ export type SettingsDialogProps = {
 type SettingsTabId = 'preferences' | 'resources' | 'data' | 'project'
 
 type SettingsTab = {
-  compactLabel: string
   icon: LucideIcon
   id: SettingsTabId
   label: string
@@ -143,25 +142,21 @@ export function SettingsDialog({
   const settingsTabs: SettingsTab[] = [
     {
       id: 'preferences',
-      compactLabel: copy.settingsPreferencesShort,
       icon: LayoutPanelLeft,
       label: copy.settingsPreferences,
     },
     {
       id: 'resources',
-      compactLabel: copy.settingsResourcesShort,
       icon: Package,
       label: copy.settingsResources,
     },
     {
       id: 'data',
-      compactLabel: copy.dataManagementShort,
       icon: Database,
       label: copy.dataManagement,
     },
     {
       id: 'project',
-      compactLabel: copy.settingsProjectInfoShort,
       icon: BadgeInfo,
       label: copy.settingsProjectInfo,
     },
@@ -247,11 +242,8 @@ export function SettingsDialog({
                       title={tab.label}
                     >
                       <Icon size={18} strokeWidth={isActive ? 2 : 1.5} aria-hidden="true" />
-                      <span className="settings-tab-full-label" aria-hidden="true">
+                      <span aria-hidden="true">
                         {tab.label}
-                      </span>
-                      <span className="settings-tab-compact-label" aria-hidden="true">
-                        {tab.compactLabel}
                       </span>
                     </button>
                   )
@@ -333,6 +325,8 @@ export function SettingsDialog({
                             onTaskNotificationsEnabledChange(event.target.checked)
                           }
                           aria-label={copy.taskNotifications}
+                          aria-description={copy.taskNotificationsHint}
+                          title={copy.taskNotificationsHint}
                         />
                         <span>
                           {taskNotificationsEnabled ? copy.actionToolEnabled : copy.actionToolDisabled}

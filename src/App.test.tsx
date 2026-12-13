@@ -983,6 +983,105 @@ describe('App', () => {
     expect(thumbBlock![1]).toMatch(/background:\s*var\(--text-soft\)/)
   })
 
+  it('keeps drawer scrims on their own colour instead of the generic button hover fill', () => {
+    // The scrims are <button>s. `button:hover:not(:disabled)` (0,2,1) out-ranks a
+    // single class, so hovering one swapped the translucent overlay for an opaque
+    // grey that blanked the panel underneath.
+    for (const name of ['chat-history-backdrop', 'config-drawer-backdrop', 'inspect-drawer-backdrop']) {
+      expect(primitivesCss).toContain(`.${name}:is(:hover, :active, :focus-visible):not(:disabled)`)
+    }
+    expect(primitivesCss).toMatch(
+      /:is\(:hover, :active, :focus-visible\):not\(:disabled\)\s*\{[^}]*background:\s*var\(--scrim-bg\)/,
+    )
+    expect(readFileSync('src/styles/chat-history.css', 'utf8')).toMatch(
+      /\.chat-history-backdrop\s*\{[^}]*--scrim-bg:/,
+    )
+    expect(layoutCss).toMatch(/\.config-drawer-backdrop\s*\{[^}]*--scrim-bg:/)
+    expect(layoutCss).toMatch(/\.inspect-drawer-backdrop\s*\{[^}]*--scrim-bg:/)
+  })
+
+  it('packs run log entries to the top of a tall drawer instead of stretching them', () => {
+    expect(runLogCss).toMatch(/\.log-list\s*\{[^}]*align-content:\s*start/)
+  })
+
+  it('keeps the active settings tab and screenshot buttons from turning grey on hover', () => {
+    // Same specificity trap as the scrims: `button:hover:not(:disabled)` (0,2,1) and
+    // `.settings-tab-button:hover:not(:disabled)` (0,3,0) beat the single-class rules.
+    expect(settingsDialogCss).toMatch(
+      /\.settings-tab-button\.is-active:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--accent-soft\)/,
+    )
+    expect(readFileSync('src/styles/phone-stage.css', 'utf8')).toMatch(
+      /\.phone-screenshot-button:is\(:hover, :active\):not\(:disabled\)\s*\{[^}]*background:\s*transparent/,
+    )
+    expect(runLogCss).toMatch(
+      /\.log-screenshot-button:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--phone-screen\)/,
+    )
+  })
+
+  it('truncates only the model name in the config heading badge', () => {
+    const modelPanelCss = readFileSync('src/styles/model-panel.css', 'utf8')
+
+    // The shared heading caps the badge at 116px and clips its end; the model heading
+    // overrides that so a long name cannot push the Ready/Setup word out.
+    expect(modelPanelCss).toMatch(
+      /\.config-section-heading\.config-section-heading--model\s*\{[^}]*grid-template-columns:\s*auto\s+minmax\(0,\s*1fr\)/,
+    )
+    expect(modelPanelCss).toMatch(/\.config-section-badge-name\s*\{[^}]*text-overflow:\s*ellipsis/)
+    expect(modelPanelCss).toMatch(
+      /\.config-section-badge-sep,\s*\.config-section-badge-status\s*\{[^}]*flex:\s*0\s+0\s+auto/,
+    )
+  })
+
+  it('keeps the whole tap coordinate readable in the screenshot draft bar', () => {
+    const phoneStageCss = readFileSync('src/styles/phone-stage.css', 'utf8')
+
+    // The label is how the user verifies the coordinate before running it; an
+    // ellipsis cut the y value off and, on a phone, broke it one char per line.
+    const draftLabel = phoneStageCss.match(/\.screenshot-command-draft span \{([^}]*)\}/)
+    expect(draftLabel).toBeTruthy()
+    expect(draftLabel![1]).not.toMatch(/text-overflow:\s*ellipsis/)
+    expect(draftLabel![1]).not.toMatch(/white-space:\s*nowrap/)
+
+    expect(phoneStageCss).toMatch(
+      /\.screenshot-command-draft\s*\{[^}]*grid-template-areas:\s*"label label"/,
+    )
+    expect(phoneStageCss).toMatch(/\.screenshot-command-draft button svg \{\s*display:\s*none/)
+  })
+
+  it('keeps a disabled primary button label readable on the pale fill', () => {
+    // White text on the light theme's --primary-muted (#86efac) is 1.4:1, and the
+    // global 45% wash left it at 1.97:1, so the label vanished.
+    const themeCss = readFileSync('src/styles/theme.css', 'utf8')
+    const disabledPrimary = primitivesCss.match(/button\.primary:disabled \{([^}]*)\}/)
+    expect(disabledPrimary).toBeTruthy()
+    expect(disabledPrimary![1]).toMatch(/color:\s*var\(--on-primary-muted\)/)
+    expect(disabledPrimary![1]).toMatch(/opacity:\s*1/)
+    expect(themeCss).toMatch(/--on-primary-muted:\s*#14532d/)
+    expect(themeCss).toMatch(/--on-primary-muted:\s*#0a0a0a/)
+  })
+
+  it('stacks the run log thumbnail under the text on narrow screens', () => {
+    // Side by side, the 106px thumbnail left ~100px for the text and broke code
+    // blocks into one word per line.
+    expect(runLogCss).toMatch(
+      /@media \(max-width: 560px\)[\s\S]*\.log-entry-body\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    )
+  })
+
+  it('keeps a locked setup step readable and the brand heading available on mobile', () => {
+    const setupHomeCss = readFileSync('src/styles/setup-home.css', 'utf8')
+    // The global `button:disabled { opacity: .45 }` would drop the copy to ~2:1.
+    expect(setupHomeCss).toMatch(/\.setup-home-step:disabled\s*\{[^}]*opacity:\s*1/)
+
+    // The English locked-step sentence overflowed a 320px screen as one nowrap line.
+    const mobileSetupCss = readMediaBlock(setupHomeCss, 'max-width: 720px')
+    expect(mobileSetupCss).toMatch(/\.setup-home-step-tail\s*\{[^}]*white-space:\s*normal/)
+
+    // display:none removes the page's only <h1> from the accessibility tree.
+    expect(responsiveCss).not.toMatch(/\.topbar-brand h1\s*\{\s*display:\s*none/)
+    expect(responsiveCss).toMatch(/\.topbar-brand h1\s*\{[^}]*clip:\s*rect/)
+  })
+
   it('keeps installed-app search and launch rows usable on narrow screens', () => {
     const narrowInstalledAppsCss = readMediaBlock(installedAppsCss, 'max-width: 520px')
 
@@ -1040,6 +1139,29 @@ describe('App', () => {
     expect(settingsDialogCss).not.toContain(
       'border-left: 1px solid color-mix(in srgb, var(--border) 70%, transparent);',
     )
+  })
+
+  it('opens the configuration and inspect drawers from the setup page', async () => {
+    // The shared beforeEach enters the workspace; this case needs the setup page.
+    localStorage.clear()
+    render(<App />)
+
+    // Both drawers only render inside the workspace branch. Their top-bar buttons used
+    // to flip aria-expanded with nothing appearing, which also made Escape a no-op.
+    expect(document.querySelector('.setup-home')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /open configuration/i }))
+    expect(await screen.findByRole('dialog', { name: /device & model/i })).toBeTruthy()
+    expect(document.querySelector('.setup-home')).toBeNull()
+
+    // The drawer has its own close button too, so address the top-bar toggle by class.
+    const inspectToggle = () => document.querySelector('.topbar-icon') as HTMLButtonElement
+    fireEvent.click(inspectToggle())
+    expect(document.querySelector('.inspect-drawer')).toBeTruthy()
+    expect(inspectToggle().getAttribute('aria-expanded')).toBe('true')
+
+    fireEvent.click(inspectToggle())
+    expect(document.querySelector('.inspect-drawer')).toBeNull()
+    expect(inspectToggle().getAttribute('aria-expanded')).toBe('false')
   })
 
   it('opens settings with repository stats from the top right', async () => {
@@ -1944,8 +2066,12 @@ describe('App', () => {
     expect(mobileSettingsCss).toMatch(/\.settings-nav\s*\{[\s\S]*overflow:\s*visible/)
     expect(mobileSettingsCss).toMatch(/\.settings-tab-button\s*\{[\s\S]*width:\s*100%/)
     expect(mobileSettingsCss).toMatch(/\.settings-nav-group\s*\{[\s\S]*display:\s*contents/)
-    expect(mobileSettingsCss).toMatch(/\.settings-tab-full-label\s*\{[\s\S]*display:\s*none/)
-    expect(mobileSettingsCss).toMatch(/\.settings-tab-compact-label\s*\{[\s\S]*display:\s*inline/)
+    // The 2x2 grid is wide enough for the full tab names, so there is no abbreviated variant.
+    expect(mobileSettingsCss).not.toMatch(/settings-tab-(full|compact)-label/)
+    // ...but "Data management" needs two lines in a 139px cell at 320px, not an ellipsis.
+    expect(mobileSettingsCss).toMatch(
+      /\.settings-tab-button span\s*\{[^}]*white-space:\s*normal/,
+    )
   })
 
   it('keeps project repository stats compact on narrow settings screens', () => {

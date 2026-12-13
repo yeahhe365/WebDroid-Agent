@@ -136,8 +136,25 @@
   background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
+/* A locked step still explains what unlocks it, so keep the text readable: the
+   global `button:disabled` dimming would drop it to ~2:1. The lock icon and the
+   dashed index ring carry the "not yet" signal instead. */
 .setup-home-step:disabled {
   cursor: default;
+  opacity: 1;
+}
+
+.setup-home-step:disabled .setup-home-step-index {
+  border-style: dashed;
+}
+
+.setup-home-step:disabled .setup-home-step-title {
+  color: var(--text-secondary);
+}
+
+.setup-home-step:disabled .setup-home-step-text,
+.setup-home-step:disabled .setup-home-step-tail {
+  color: var(--text-soft);
 }
 
 .setup-home-step-index {
@@ -277,5 +294,8 @@
     grid-area: tail;
     justify-self: start;
     padding-left: calc(32px + var(--space-4));
+    /* The locked step's sentence is long in English; on a 320px screen a
+       single unbreakable line ran past the card edge. */
+    white-space: normal;
   }
 }

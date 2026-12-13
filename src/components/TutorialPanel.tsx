@@ -20,6 +20,9 @@ export function TutorialPanel({ copy, onClose }: TutorialPanelProps) {
   const panelRef = useRef<HTMLElement | null>(null)
   useOverlayLayer(true, onClose)
 
+  // This panel is inline content, not a modal: it sits in normal flow with the
+  // toolbar still visible and usable above it. So it takes focus once (to announce
+  // the heading) but must NOT trap it — Tab has to keep reaching the rest of the page.
   useEffect(() => {
     panelRef.current?.focus({ preventScroll: true })
   }, [])

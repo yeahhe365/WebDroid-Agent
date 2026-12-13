@@ -162,6 +162,13 @@
   width: 100%;
 }
 
+/* The screenshot is the control: the generic button hover/active fill would
+   paint a grey slab behind its rounded corners. */
+.phone-screenshot-button:is(:hover, :active):not(:disabled) {
+  background: transparent;
+  box-shadow: none;
+}
+
 .phone-screen-placeholder {
   background: var(--phone-screen);
   background-image: none;
@@ -440,12 +447,53 @@
   z-index: 8;
 }
 
+/* The preview is how the user checks the coordinate before running it, so the whole
+   "tap (x, y)" must stay readable. Ellipsising it cut the y value off entirely. */
 .screenshot-command-draft span {
   font: var(--text-xs)/1.3 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* On a phone the two buttons leave the label a few pixels, which broke the
+   coordinate into one character per line. Give it the full width and put the
+   buttons on the next row. */
+@media (max-width: 560px) {
+  .screenshot-command-draft {
+    grid-template-areas:
+      "label label"
+      "run clear";
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    row-gap: var(--space-1-5);
+  }
+
+  .screenshot-command-draft > span {
+    grid-area: label;
+  }
+
+  .screenshot-command-draft button {
+    justify-content: center;
+    min-width: 0;
+    padding: 0 var(--space-1);
+    white-space: nowrap;
+  }
+
+  .screenshot-command-draft button:nth-of-type(1) {
+    grid-area: run;
+  }
+
+  .screenshot-command-draft button:nth-of-type(2) {
+    grid-area: clear;
+  }
+}
+
+/* A 320px phone leaves the screenshot about 120px wide, so the two buttons share
+   what is left; their icons are the first thing to go, not the labels. */
+@media (max-width: 380px) {
+  .screenshot-command-draft button svg {
+    display: none;
+  }
 }
 
 .screenshot-command-draft button {
@@ -549,6 +597,7 @@
   color: var(--text);
   font-size: var(--text-2xl);
   font-weight: var(--font-weight-bold);
+  letter-spacing: normal;
   line-height: var(--leading-tight);
   margin: 0;
   max-width: 22ch;

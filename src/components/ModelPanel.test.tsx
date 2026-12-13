@@ -30,6 +30,25 @@ describe('ModelPanel', () => {
     cleanup()
   })
 
+  it('does not claim Ready for a Base URL that cannot be used', () => {
+    // The panel used to show Ready for anything non-empty, and the run then refused to
+    // start — the two disagreed about the same field.
+    const { rerender } = render(<ModelPanel {...createModelPanelProps()} />)
+    expect(screen.getByText(APP_COPY['en-US'].modelConfigurationReadyShort)).toBeTruthy()
+
+    rerender(
+      <ModelPanel
+        {...createModelPanelProps({
+          modelConfig: { baseUrl: 'api.example.com/v1', apiKey: 'sk-test', model: 'agent-model' },
+        })}
+      />,
+    )
+
+    expect(screen.queryByText(APP_COPY['en-US'].modelConfigurationReadyShort)).toBeNull()
+    expect(screen.getByText(APP_COPY['en-US'].modelConfigurationRequiredNextShort)).toBeTruthy()
+    expect(screen.getByText(new RegExp(APP_COPY['en-US'].modelBaseUrlInvalid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))).toBeTruthy()
+  })
+
   it('offers both WebDroid JSON coordinate protocols', () => {
     render(<ModelPanel {...createModelPanelProps()} />)
 
@@ -92,6 +111,29 @@ describe('ModelPanel', () => {
     expect(headingBadge.textContent).toBe('agent-model·Ready')
     expect(headingBadge.textContent).not.toBe('Ready to run')
     expect(screen.queryByRole('status', { name: 'Model configuration status' })).toBeNull()
+  })
+
+  it('lets only the model name truncate so the Ready/Setup status never disappears', () => {
+    // The badge is a clipped flex box. With the name and status as bare text, a long
+    // model name pushed the status out and left a dangling dot.
+    render(
+      <ModelPanel
+        {...createModelPanelProps({
+          modelConfig: {
+            baseUrl: 'https://api.example.com/v1',
+            apiKey: 'sk-test',
+            model: 'a-very-long-model-name-that-cannot-fit-in-the-badge',
+          },
+        })}
+      />,
+    )
+
+    const badge = document.querySelector('.config-section-badge') as HTMLElement
+    expect(badge.querySelector('.config-section-badge-name')?.textContent).toBe(
+      'a-very-long-model-name-that-cannot-fit-in-the-badge',
+    )
+    expect(badge.querySelector('.config-section-badge-status')?.textContent).toBe('Ready')
+    expect(document.querySelector('.config-section-heading--model')).toBeTruthy()
   })
 
   it('labels provider choices including official OpenAI, compatible, and Qwen', () => {

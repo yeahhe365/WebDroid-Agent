@@ -63,8 +63,19 @@ export function loadAppCards(storage: AppCardStorage = localStorage) {
   }
 }
 
+/**
+ * Returns false when the browser refused the write (quota / disabled storage).
+ * A full localStorage used to throw from a mount effect, which the root error
+ * boundary turned into "something went wrong while starting the app" on every
+ * load — advice to reload could never help, because the quota stays full.
+ */
 export function saveAppCards(appCards: AppCardMap, storage: AppCardStorage = localStorage) {
-  storage.setItem(APP_CARDS_KEY, serializeAppCards(appCards))
+  try {
+    storage.setItem(APP_CARDS_KEY, serializeAppCards(appCards))
+    return true
+  } catch {
+    return false
+  }
 }
 
 export function serializeAppCards(appCards: AppCardMap) {

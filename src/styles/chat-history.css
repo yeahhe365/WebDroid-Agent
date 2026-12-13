@@ -1,5 +1,6 @@
 .chat-history-backdrop {
-  background: var(--overlay);
+  --scrim-bg: var(--overlay);
+  background: var(--scrim-bg);
   border: 0;
   border-radius: 0;
   bottom: 0;

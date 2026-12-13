@@ -94,7 +94,7 @@
   --primary-soft: #f0fdf4;
 
   /* Danger — restrained red */
-  --danger: #dc2626;
+  --danger: #c81e1e;
   --danger-bg: #fef2f2;
   --danger-border: #fecaca;
 
@@ -138,9 +138,12 @@
 
   --text: #18181b;
   --text-muted: #52525b;
-  --text-soft: #71717a;
+  --text-soft: #686870;
   --text-secondary: #3f3f46;
   --on-primary: #ffffff;
+  /* Disabled primary buttons use the pale --primary-muted fill, which white text
+     all but disappears against (1.4:1). */
+  --on-primary-muted: #14532d;
 
   /* ════════════════════════════════════════════
      SHADOWS — Minimal, neutral. Depth via borders.
@@ -263,6 +266,7 @@
   --primary-muted: #22c55e;
   --primary-soft: rgba(74, 222, 128, 0.1);
   --on-primary: #0a0a0a;
+  --on-primary-muted: #0a0a0a;
 
   /* Danger — rose */
   --danger: #f87171;
@@ -364,6 +368,7 @@
     --primary-muted: #22c55e;
     --primary-soft: rgba(74, 222, 128, 0.1);
     --on-primary: #0a0a0a;
+  --on-primary-muted: #0a0a0a;
 
     --danger: #f87171;
     --danger-bg: rgba(248, 113, 113, 0.1);

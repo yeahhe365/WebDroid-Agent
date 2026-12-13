@@ -1,3 +1,4 @@
+import { assertValidBaseUrl } from './baseUrlValidation'
 import { buildChatCompletionPayload, buildFinalResponsePayload } from './openAiPayload'
 import { OpenAiClientError } from './openAiErrors'
 import {
@@ -63,6 +64,7 @@ export function createOpenAiResponsesClient(
     chatPayload: ChatCompletionPayload,
   ) {
     const proxyUrl = options.proxyUrl?.trim()
+    assertValidBaseUrl(request.baseUrl)
     const url = proxyUrl || `${normalizeBaseUrl(request.baseUrl)}${OPENAI_RESPONSES_PATH}`
     const payload = convertChatPayloadToResponses(chatPayload, {
       reasoningMode: request.openaiReasoningMode,

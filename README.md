@@ -216,6 +216,11 @@ Docker 运行时不需要把 API Key 写进环境变量；继续在页面里的�
 | `CSP_CONNECT_SRC` | 追加到前端 `Content-Security-Policy` 的 `connect-src` 的额外来源（空格分隔），用于自定义 OpenAI 兼容提供商端点。 |
 | `HOST` | 服务端监听地址，默认 `127.0.0.1`；Docker 镜像内已设为 `0.0.0.0`。 |
 
+> **自定义 Base URL 被拦截？** 只有浏览器**直连**模型接口时才会遇到：页面的 CSP 只放行内置服务商（OpenAI、Gemini、通义千问），填写其他 OpenAI 兼容地址（如 `https://api.moonshot.cn/v1`）时，浏览器会在请求发出前就拦下它，设置里的「测试连接」会提示 `blocked ... Content-Security-Policy (connect-src)`。按部署方式处理：
+> - **Docker / `docker compose`**：镜像构建时已设置 `VITE_OPENAI_PROXY_URL`，请求走同源 `/api/openai/...` 代理，**不受 `connect-src` 限制，无需任何设置**。
+> - **`npm run build` + `npm start`（未设置 `VITE_OPENAI_PROXY_URL`）**：浏览器直连，设置 `CSP_CONNECT_SRC=https://api.moonshot.cn` 后重启。
+> - **静态托管（如 Cloudflare Pages）**：把该来源加入 `public/_headers` 的 `connect-src` 并重新部署。
+
 代理还会拒绝跨站浏览器请求（`Origin` / `Sec-Fetch-Site` 不匹配）和非 `application/json` 请求体，避免本机代理被其他网页当作 SSRF/开放中继使用。`PROXY_TOKEN` 不能替代这些检查，但能在共享本机环境中挡住不了解该端点的进程。
 
 示例：

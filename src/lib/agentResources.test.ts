@@ -7,6 +7,8 @@ import {
   normalizeSecretRecords,
   resolveCustomTool,
   resolveSecretValue,
+  saveCustomToolDefinitions,
+  saveSecretRecords,
   secretDescriptors,
 } from './agentResources'
 
@@ -52,6 +54,13 @@ describe('agent resources', () => {
       { name: 'lookup_order', description: 'Lookup a local fixture.' },
     ])
     expect(resolveCustomTool(tools, 'lookup_order')?.result).toBe('Order is ready.')
+  })
+
+  it('reports a refused write instead of throwing from a mount effect', async () => {
+    const storage = { getItem: () => null, setItem: () => { throw new Error('QuotaExceededError') } }
+
+    expect(saveCustomToolDefinitions([], storage)).toBe(false)
+    await expect(saveSecretRecords([], storage)).resolves.toBe(false)
   })
 
   it('falls back to empty editable resources when stored JSON is invalid', () => {

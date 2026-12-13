@@ -8,6 +8,7 @@ import {
   type ReviewKind,
 } from '../lib/agentThread'
 import type { FailureClass } from '../lib/failureTaxonomy'
+import { createStreakReporter, type StreakReporter } from '../lib/streakReporter'
 import type { AppCopy } from '../lib/appCopy'
 import { buildInteractionStream } from '../lib/interactionStream'
 import type { AgentConversationMessage } from '../lib/openAiTypes'
@@ -77,6 +78,22 @@ export function useAgentSessionHistory({
   const [threadSummaries, setThreadSummaries] = useState<AgentThreadSummary[]>([])
   const [activeThreadId, setActiveThreadId] = useState(initialSession.id)
   const copyRef = useLatestValue(copy)
+  // Storage that stays broken (private mode, blocked IndexedDB) fails on every step.
+  // Reporting each attempt filled the 80-entry run log with identical warnings and
+  // pushed the actual run progress out of it, so a streak is reported once. The
+  // reporter is created on first use, never during render.
+  const storageFailureReporterRef = useRef<StreakReporter | null>(null)
+  const reportStorageFailure = useCallback(
+    (caught: unknown) => {
+      storageFailureReporterRef.current ??= createStreakReporter((detail) => {
+        addLog({ tone: 'warn', title: copyRef.current.agentContextRestoreSkipped, detail })
+      })
+      storageFailureReporterRef.current.fail(
+        caught instanceof Error ? caught.message : String(caught),
+      )
+    },
+    [addLog, copyRef],
+  )
 
   const applyThreadSummaries = useCallback((summaries: AgentThreadSummary[]) => {
     setThreadSummaries(summaries.filter(isVisibleThreadSummary))
@@ -101,11 +118,8 @@ export function useAgentSessionHistory({
     void threadStore
       .list()
       .then(applyThreadSummaries)
-      .catch((caught) => {
-        const message = caught instanceof Error ? caught.message : String(caught)
-        addLog({ tone: 'warn', title: copyRef.current.agentContextRestoreSkipped, detail: message })
-      })
-  }, [addLog, applyThreadSummaries, copyRef, threadStore, threadStoreReady])
+      .catch(reportStorageFailure)
+  }, [applyThreadSummaries, reportStorageFailure, threadStore, threadStoreReady])
 
   const persistSession = useCallback(
     (session = sessionRef.current) => {
@@ -122,17 +136,16 @@ export function useAgentSessionHistory({
         .save(session)
         .then(() => threadStore.list())
         .then(applyThreadSummaries)
-        .catch((caught) => {
-          const message = caught instanceof Error ? caught.message : String(caught)
-          addLog({ tone: 'warn', title: copyRef.current.agentContextRestoreSkipped, detail: message })
+        .then(() => {
+          storageFailureReporterRef.current?.succeed()
         })
+        .catch(reportStorageFailure)
     },
     [
-      addLog,
       applyThreadSummaries,
-      copyRef,
       currentSettings,
       refreshThreadSummaries,
+      reportStorageFailure,
       threadStore,
       threadStoreReady,
     ],

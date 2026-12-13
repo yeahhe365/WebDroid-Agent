@@ -1,6 +1,7 @@
 import {
   CheckCircle2,
   ChevronDown,
+  CircleDashed,
   LoaderCircle,
   XCircle,
 } from 'lucide-react'
@@ -11,10 +12,18 @@ import { turnNarrative } from '../lib/chatRun'
 import { getActionDisplay } from './actionDisplay'
 import { useAppCopy } from './AppContext'
 
+/**
+ * How the run ended, when the caller knows. `unfinished` is a run that stopped
+ * short (paused, stopped, waiting on the user); it must not wear the green check
+ * that means "done". Without it the block falls back to the last step's status.
+ */
+export type RunProgressOutcome = 'failed' | 'unfinished'
+
 type RunProgressBlockProps = {
   active: boolean
   finishedAt?: number
   onOpenRunLog: () => void
+  outcome?: RunProgressOutcome
   startedAt?: number
   turns: AgentTurn[]
 }
@@ -27,6 +36,7 @@ export function RunProgressBlock({
   active,
   finishedAt,
   onOpenRunLog,
+  outcome,
   startedAt,
   turns,
 }: RunProgressBlockProps) {
@@ -49,7 +59,8 @@ export function RunProgressBlock({
       ? copy.runCurrentStep(latestNarrative || latestAction)
       : copy.runProgressThinking
     : copy.runProgressWorking
-  const finalTone = latestTurn?.status === 'failed' ? 'failed' : 'success'
+  const finalTone: 'failed' | 'unfinished' | 'success' =
+    outcome ?? (latestTurn?.status === 'failed' ? 'failed' : 'success')
 
   if (turns.length === 0) {
     return null
@@ -73,7 +84,13 @@ export function RunProgressBlock({
       ) : (
         <div className="run-progress-summary">
           <span className={`run-progress-summary-icon ${finalTone}`} aria-hidden="true">
-            {finalTone === 'failed' ? <XCircle size={15} /> : <CheckCircle2 size={15} />}
+            {finalTone === 'failed' ? (
+              <XCircle size={15} />
+            ) : finalTone === 'unfinished' ? (
+              <CircleDashed size={15} />
+            ) : (
+              <CheckCircle2 size={15} />
+            )}
           </span>
           <span>{copy.runStepsText(turns.length)}</span>
           <span aria-hidden="true">·</span>

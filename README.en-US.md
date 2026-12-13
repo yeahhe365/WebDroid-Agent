@@ -210,6 +210,11 @@ The defaults are deliberately conservative: the published port binds to `127.0.0
 | `CSP_CONNECT_SRC` | Extra space-separated origins appended to the frontend `Content-Security-Policy` `connect-src`, for custom OpenAI-compatible provider endpoints. |
 | `HOST` | Server listen address, default `127.0.0.1`; the Docker image sets `0.0.0.0`. |
 
+> **Custom Base URL blocked?** This only affects the browser calling the model API **directly**: the page's CSP allows just the built-in providers (OpenAI, Gemini, Qwen), so any other OpenAI-compatible address (for example `https://api.moonshot.cn/v1`) is refused before the request is sent, and Settings → "Test connection" reports `blocked ... Content-Security-Policy (connect-src)`. What to do depends on the deployment:
+> - **Docker / `docker compose`**: the image is built with `VITE_OPENAI_PROXY_URL`, so requests go through the same-origin `/api/openai/...` proxy and are **not subject to `connect-src` — no action needed**.
+> - **`npm run build` + `npm start` (no `VITE_OPENAI_PROXY_URL`)**: the browser connects directly; set `CSP_CONNECT_SRC=https://api.moonshot.cn` and restart.
+> - **Static hosting (for example Cloudflare Pages)**: add the origin to `connect-src` in `public/_headers` and redeploy.
+
 The proxy also rejects cross-site browser requests (`Origin` / `Sec-Fetch-Site` mismatch) and non-`application/json` bodies, so another web page cannot turn a loopback proxy into a blind SSRF/open relay. `PROXY_TOKEN` complements these checks rather than replacing them.
 
 Example:

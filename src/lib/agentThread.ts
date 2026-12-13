@@ -857,20 +857,54 @@ export function isAgentThread(value: unknown): value is AgentThread {
   )
 }
 
+/**
+ * Threads exported by an older build may predate some collections, and the app
+ * iterates them unguarded (summarizing a session reads `events`, the composer reads
+ * `pendingUserMessages`). Fill the gaps so an old file imports cleanly instead of
+ * crashing the render.
+ */
+function completeImportedThread(thread: AgentThread): AgentThread {
+  const defaults: Partial<AgentThread> = {
+    actionOutcomes: [],
+    errorDescriptions: [],
+    events: [],
+    history: [],
+    memory: [],
+    messages: [],
+    pendingUserMessages: [],
+    screenshotReferences: [],
+    turns: [],
+    visitedActivities: [],
+    visitedPackages: [],
+  }
+  let completed = thread
+  for (const [key, fallback] of Object.entries(defaults)) {
+    const current = (completed as unknown as Record<string, unknown>)[key]
+    if (!Array.isArray(current)) {
+      completed = { ...completed, [key]: fallback }
+    }
+  }
+  return completed
+}
+
+function toImportedThreads(candidates: unknown[]): AgentThread[] {
+  return candidates.filter(isAgentThread).map(completeImportedThread)
+}
+
 export function parseChatHistoryImport(value: unknown): AgentThread[] {
   if (typeof value !== 'object' || value === null) {
     return []
   }
 
   if (Array.isArray(value)) {
-    return value.filter(isAgentThread)
+    return toImportedThreads(value)
   }
 
   const candidate = value as Record<string, unknown>
   if (candidate.type === 'webdroid-agent-chat-history' && candidate.data != null) {
     const data = candidate.data as Record<string, unknown>
     if (Array.isArray(data.threads)) {
-      return data.threads.filter(isAgentThread)
+      return toImportedThreads(data.threads)
     }
   }
 

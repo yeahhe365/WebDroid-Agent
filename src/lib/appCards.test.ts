@@ -44,6 +44,16 @@ describe('app cards', () => {
     )
   })
 
+  it('reports a refused write instead of throwing from a mount effect', () => {
+    // A full quota used to throw here, and because this runs on mount the root error
+    // boundary turned it into "something went wrong while starting the app" on every
+    // load — with advice to reload, which could never help.
+    const storage = { getItem: () => null, setItem: () => { throw new Error('QuotaExceededError') } }
+
+    expect(() => saveAppCards(createDefaultAppCards(), storage)).not.toThrow()
+    expect(saveAppCards(createDefaultAppCards(), storage)).toBe(false)
+  })
+
   it('clones default cards instead of sharing mutable objects', () => {
     const first = createDefaultAppCards()
     const second = createDefaultAppCards()

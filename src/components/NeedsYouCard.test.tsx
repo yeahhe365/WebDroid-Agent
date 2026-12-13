@@ -95,6 +95,46 @@ describe('NeedsYouCard', () => {
     expect(onContinue).toHaveBeenCalledWith(APP_COPY['en-US'].continueAfterStopMessage)
   })
 
+  it('shows the card guidance instead of repeating the generic pause or stop message', () => {
+    // The controller stores "Run paused" / "Run stopped" as the status message. As
+    // the body it just echoes the title and hides the guidance below it.
+    const { unmount } = render(
+      <AppProvider value={{ copy: APP_COPY['en-US'], locale: 'en-US' }}>
+        <NeedsYouCard
+          message={APP_COPY['en-US'].runPaused}
+          onContinue={vi.fn()}
+          onOpenRunLog={vi.fn()}
+          status="paused"
+        />
+      </AppProvider>,
+    )
+    expect(screen.getByText(APP_COPY['en-US'].needsYouPausedBody)).toBeTruthy()
+    expect(screen.queryByText(APP_COPY['en-US'].runPaused)).toBeNull()
+    // "Paused" above "Paused" adds nothing, so the eyebrow is dropped.
+    expect(document.querySelector('.needs-you-eyebrow')).toBeNull()
+    unmount()
+
+    // A thread saved in another language keeps its original message; it is still generic.
+    render(
+      <AppProvider value={{ copy: APP_COPY['en-US'], locale: 'en-US' }}>
+        <NeedsYouCard
+          message={APP_COPY['zh-CN'].runStopped}
+          onContinue={vi.fn()}
+          onOpenRunLog={vi.fn()}
+          status="stopped"
+        />
+      </AppProvider>,
+    )
+    expect(screen.getByText(APP_COPY['en-US'].needsYouStoppedBody)).toBeTruthy()
+    expect(screen.queryByText(APP_COPY['zh-CN'].runStopped)).toBeNull()
+  })
+
+  it('keeps a specific stop reason as the card body', () => {
+    renderCard({ message: 'Loop guard: the same tap repeated 5 times.', status: 'stopped' })
+
+    expect(screen.getByText('Loop guard: the same tap repeated 5 times.')).toBeTruthy()
+  })
+
   it('gives a blocked action its own card with nothing to resume', () => {
     const { onContinue, onOpenRunLog } = renderCard({
       message: 'Safety policy blocked a potentially irreversible action.',

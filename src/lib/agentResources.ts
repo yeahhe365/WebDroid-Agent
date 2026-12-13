@@ -47,7 +47,14 @@ export async function saveSecretRecords(
   const { encryptSecretValues } = await import('./secretVault')
   const cloned = records.map((record) => ({ ...record }))
   await encryptSecretValues(cloned)
-  storage.setItem(SECRETS_KEY, serializeSecretRecords(cloned))
+  // Returns false when the browser refused the write (quota / disabled storage),
+  // instead of throwing from a mount effect and taking the whole app down.
+  try {
+    storage.setItem(SECRETS_KEY, serializeSecretRecords(cloned))
+    return true
+  } catch {
+    return false
+  }
 }
 
 export function serializeSecretRecords(records: readonly SecretRecord[]) {
@@ -101,7 +108,12 @@ export function saveCustomToolDefinitions(
   definitions: readonly CustomToolDefinition[],
   storage: AgentResourceStorage = localStorage,
 ) {
-  storage.setItem(CUSTOM_TOOLS_KEY, serializeCustomToolDefinitions(definitions))
+  try {
+    storage.setItem(CUSTOM_TOOLS_KEY, serializeCustomToolDefinitions(definitions))
+    return true
+  } catch {
+    return false
+  }
 }
 
 export function serializeCustomToolDefinitions(definitions: readonly CustomToolDefinition[]) {
