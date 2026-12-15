@@ -2201,6 +2201,40 @@ describe('queue ownership and editing', () => {
     expect(completeAction).toHaveBeenCalledOnce()
   })
 
+  it('holds a queued task when a manually accepted final answer is unverified', async () => {
+    const { input, result, rerender, session, completeAction } = runHarness()
+    const step = createPendingTapStep()
+    step.action = step.executionAction = { action: 'done', summary: 'Finished' }
+    input.pendingStep = step
+    session.task = 'Check the page'
+    rerender()
+    act(() => result.current.queue.setVerifyQueue?.(true))
+    await act(async () => {
+      const run = result.current.executePendingStep()
+      await result.current.submitChatMessage('Wait for my review')
+      await run
+    })
+    expect(session.status).toBe('done')
+    expect(completeAction).not.toHaveBeenCalled()
+    expect(result.current.queue.items).toMatchObject([{ held: true, review: true }])
+  })
+
+  it('does not transfer an old review hold into a later independent run', async () => {
+    const { result, backend, completeAction, rerender } = runHarness()
+    act(() => result.current.queue.setVerifyQueue?.(true))
+    await act(async () => result.current.submitChatMessage('Unverified, with no queue'))
+    backend.getScreenTree = vi.fn(async () => ({ nodes: [{ index: 0, text: 'Current battery 81%' }] }))
+    completeAction.mockResolvedValueOnce('{"action":"done","summary":"81%"}')
+    rerender()
+    await act(async () => {
+      const run = result.current.submitChatMessage('Check current battery')
+      await result.current.submitChatMessage('Next')
+      await run
+    })
+    await waitFor(() => expect(completeAction).toHaveBeenCalledTimes(3))
+    expect(result.current.queue.items).toEqual([])
+  })
+
   it('transfers the review hold when the user withdraws its queued head', async () => {
     const { result, completeAction } = runHarness()
     act(() => result.current.queue.setVerifyQueue?.(true))

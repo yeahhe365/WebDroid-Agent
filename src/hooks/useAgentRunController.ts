@@ -201,8 +201,9 @@ export function useAgentRunController({
   const [verifyQueue, setVerifyQueue] = useState(false)
   const verifyQueueRef = useLatestValue(verifyQueue)
   const initialClaimRef = useRef<{ runId: string; promise: Promise<boolean> } | null>(null)
-  // A failed result gates queued work until the user explicitly releases it.
-  const reviewGateRef = useRef(false)
+  // Include late arrivals while saving the final result, but never carry a
+  // review requirement over to a different run when the queue was empty.
+  const reviewGateRef = useRef<string | undefined>(undefined)
   const nextQueueId = useRef(0)
   const dispatched = useRef(new Set<string>())
   const [submittedIds, setSubmittedIds] = useState<ReadonlySet<string>>(new Set())
@@ -220,7 +221,7 @@ export function useAgentRunController({
       queuedMessagesRef.current = []
       setQueuedChatMessages(queuedMessagesRef.current)
     }
-    reviewGateRef.current = false
+    reviewGateRef.current = undefined
   }, [])
 
   useEffect(() => () => {
@@ -321,6 +322,14 @@ export function useAgentRunController({
       !latestBusy.current && latestReady.current === canRunAgent && matchesPhone(session)
   }, [canRunAgent, deviceKey, currentTask, currentRun, currentRequest, session, isCurrentSession, latestBusy, latestReady, matchesPhone])
 
+  const holdForReview = useCallback(() => {
+    const [next, ...rest] = queuedMessagesRef.current
+    if (!next || next.item.review) return
+    const item = { ...next.item, held: true, review: true }
+    queuedMessagesRef.current = [{ ...next, item }, ...rest]
+    setQueuedChatMessages(queuedMessagesRef.current)
+  }, [])
+
   const publishRunResult = useCallback((target: AgentSession, result: AgentRunResult) => {
     const notice = createRunEndNotification(result, copy, maxSteps)
     const { status, title, detail } = notice
@@ -348,20 +357,12 @@ export function useAgentRunController({
         ...(failureClass ? { failureClass } : {}),
       })
     }
+    if (status === 'done' && result.review?.verified !== true && verifyQueueRef.current) {
+      reviewGateRef.current = target.currentRunId
+      holdForReview()
+    }
     notifyRunEnd(onRunEndNotification, notice)
-  }, [addLog, copy, maxSteps, onRunEndNotification])
-
-  const holdForReview = useCallback(() => {
-    const index = queuedMessagesRef.current.findIndex(entry => entry.item.kind === 'task')
-    if (index < 0) return false
-    const next = queuedMessagesRef.current[index]
-    if (next.item.held && next.item.review) return true
-    const queue = queuedMessagesRef.current.slice()
-    queue[index] = { ...next, item: { ...next.item, held: true, review: true } }
-    queuedMessagesRef.current = queue
-    setQueuedChatMessages(queue)
-    return true
-  }, [])
+  }, [addLog, copy, holdForReview, maxSteps, onRunEndNotification, verifyQueueRef])
 
   const runAutoLoop = useCallback(async (
     message?: string, newTask = false, continueTask = false,
@@ -572,10 +573,6 @@ export function useAgentRunController({
         })
         if (drafted) addLog({ tone: 'info', title: copy.skillDrafted(drafted.title) })
         publishRunResult(session, result)
-        if (result.status === 'done' && result.review?.verified !== true && verifyQueueRef.current) {
-          reviewGateRef.current = true
-          holdForReview()
-        }
         if (automation) {
           if (result.status === 'done' && result.review?.verified !== false) automation.status = 'done'
           else if (result.status !== 'stopped' && result.status !== 'loop_guard') automation.status = 'paused'
@@ -633,7 +630,6 @@ export function useAgentRunController({
     bindPhone,
     clearQueue,
     holdQueue,
-    holdForReview,
     latestBackend,
     latestConnection,
     matchesPhone,
@@ -660,7 +656,6 @@ export function useAgentRunController({
     streamResponses,
     publish,
     publishRunResult,
-    verifyQueueRef,
     unrestrictedMode,
     wakeQueue,
   ])
@@ -917,27 +912,13 @@ export function useAgentRunController({
       const running = abortRef.current || pendingAbortRef.current
       if (mode === 'supplement') {
         receipt.status = 'accepted'
-        // An expired supplement must never become the next task, even if the
-        // previous run ended between the click and this callback.
-        if (stopping || !running || session.status !== 'running' || !intendedRunId ||
-            intendedRunId !== session.currentRunId) {
-          setLateSupplements((previous) => [...previous, {
-            id: `late-${Date.now()}-${previous.length}`, threadId: session.id, message, status: 'unapplied',
-          }])
-          addLog({ tone: 'warn', title: copy.chatSupplementUnapplied, detail: message })
-          return
-        }
-        // Do not let a supplement race the first durable task claim. A failed
-        // claim must roll back the task without a concurrent write persisting it.
-        const initialClaim = initialClaimRef.current
-        if (initialClaim?.runId === intendedRunId && !await initialClaim.promise) {
-          setLateSupplements((previous) => [...previous, {
-            id: 'late-' + Date.now() + '-' + previous.length, threadId: session.id, message, status: 'unapplied',
-          }])
-          addLog({ tone: 'warn', title: copy.chatSupplementUnapplied, detail: message })
-          return
-        }
-        if (!isCurrentSession(session) || abortRef.current?.signal.aborted || session.status !== 'running' ||
+        // An expired supplement must never become a new task or be written
+        // before its parent task's first durable claim succeeds.
+        const initial = initialClaimRef.current
+        const eligible = !stopping && running && intendedRunId && session.status === 'running' &&
+          session.currentRunId === intendedRunId
+        if (!eligible || (initial?.runId === intendedRunId && !await initial.promise) ||
+            !isCurrentSession(session) || running.signal.aborted || session.status !== 'running' ||
             session.currentRunId !== intendedRunId) {
           setLateSupplements((previous) => [...previous, {
             id: 'late-' + Date.now() + '-' + previous.length, threadId: session.id, message, status: 'unapplied',
@@ -961,9 +942,8 @@ export function useAgentRunController({
         if (!canRunAgent) return
         receipt.status = 'queued'
         const item: QueueItem = { kind: 'task', id: `queued-${++nextQueueId.current}`, message }
-        const hasReviewHead = queuedMessagesRef.current.some(entry => entry.item.review && entry.item.held)
-        const queuedItem = reviewGateRef.current && !hasReviewHead ? { ...item, held: true, review: true } : item
-        queuedMessagesRef.current = [...queuedMessagesRef.current, { session, backend, signal: connectionSignal, item: queuedItem }]
+        queuedMessagesRef.current = [...queuedMessagesRef.current, { session, backend, signal: connectionSignal, item }]
+        if (reviewGateRef.current && reviewGateRef.current === session.currentRunId) holdForReview()
         setQueuedChatMessages(queuedMessagesRef.current)
         addLog({ tone: 'info', title: copy.userMessageQueued, detail: message })
         return
@@ -980,7 +960,7 @@ export function useAgentRunController({
         addLog({ tone: 'info', title: copy.userMessage, detail: message })
         return true
       }, threadBusy).catch(() => setError(copy.chatThreadClaimFailed))
-    }, [addLog, backend, busyTask, canRunAgent, claim, connectionSignal, copy, historyPersistent, isCurrentSession, latestReady,
+    }, [addLog, backend, busyTask, canRunAgent, claim, connectionSignal, copy, historyPersistent, holdForReview, isCurrentSession, latestReady,
       publish, runAutoLoop, session, setError, threadBusy],
   )
 
@@ -1121,11 +1101,11 @@ export function useAgentRunController({
       if (index < 0) return false
       if (replacement === undefined) entries.splice(index, 1)
       else {
-        if (item.review && !hold) reviewGateRef.current = false
+        if (item.review && !hold) reviewGateRef.current = undefined
         entries[index] = { ...entries[index], item: { ...item, message: replacement, held: hold, review: false } }
       }
       queuedMessagesRef.current = entries
-      if (reviewGateRef.current) holdForReview()
+      if (reviewGateRef.current && reviewGateRef.current === session.currentRunId) holdForReview()
       setQueuedChatMessages(queuedMessagesRef.current)
     }
     return true
