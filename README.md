@@ -38,6 +38,7 @@ Docker:
 - [环境要求](#环境要求)
 - [快速开始](#快速开始)
 - [配置说明](#配置说明)
+- [Node 与 NAS 部署](#node-与-nas-部署)
 - [Docker 部署](#docker-部署)
 - [模型动作协议](#模型动作协议)
 - [设备控制细节](#设备控制细节)
@@ -140,9 +141,11 @@ npm run dev
 ```bash
 npm test
 npm run lint
-npm run build
-npm run build:server   # Docker / npm start 需要的 Node 代理
-npm run preview
+npm run build          # 静态站点
+npm run preview        # 预览静态产物
+npm run build:proxy    # Node、NAS 和 Docker 使用的代理版
+npm run verify:proxy   # 在本机验证代理版，不调用外部模型
+npm start              # 启动 Node 服务
 ```
 
 ## 配置说明
@@ -175,11 +178,25 @@ npm run preview
 - `Task templates`：聊天区的本地模板库。可用 `{{日期}}` 标记填空字段，同名字段共用一个值；使用模板只会填入草稿，仍需用户发送。
 - 在设置的 `Skills` 中可分别开关自动学习和建议。模型将技能内容视为参考建议。试用技能可手动启用，自动启用需要实际采用并核实成功。
 
-API Key 只保存在浏览器本地。请只在可信设备和本地实验环境中使用。Docker 部署时，浏览器会把模型请求发送到同源的本地代理接口，再由容器内 Node 服务请求模型 API，以绕过浏览器 CORS 限制。
+设置和聊天记录保存在浏览器。使用代理时，浏览器会把 API Key 和模型请求交给代理，再由代理转发给服务商。请只连接可信的代理。
+
+## Node 与 NAS 部署
+
+在已安装依赖的仓库根目录运行以下命令。
+
+```bash
+npm run build:proxy
+npm run verify:proxy
+npm start
+```
+
+代理版同时生成 `dist/` 和 `dist-server/`，并为较大的 JS、CSS、SVG 生成 Brotli 和 gzip 文件。发布时一起更新这两个目录，并保留项目的 ESM 配置（`package.json` 中的 `"type": "module"`）。从其他设备访问 NAS 时，WebUSB 需要可信的 HTTPS 地址。
+
+`npm run build` 和 `npm run build:proxy` 都会覆盖 `dist/`。静态托管使用前者，NAS 使用后者。单独运行 `npm run build:server` 只编译服务端，无法改变已构建页面的请求路径。服务启动后，检查 `/healthz`，再打开「设备与模型」查看「模型设置」旁的连接方式。OpenAI 和通义千问应显示「通过代理」，Gemini 始终显示「浏览器直连」。
 
 ## Docker 部署
 
-Docker 镜像会构建同一个前端应用，并额外启用一个本地 Node 服务（TypeScript 编译到 `dist-server/`）：
+镜像构建会自动执行 `npm run build:proxy`。
 
 - 浏览器访问容器页面，WebUSB/WebADB 仍然在浏览器中工作。
 - 前端通过同源 `/api/openai/chat/completions` 代理信封转发请求；OpenAI 官方预设会在信封内指定上游 path `/responses`，兼容提供商使用 `/chat/completions`。
@@ -191,7 +208,7 @@ Docker 镜像会构建同一个前端应用，并额外启用一个本地 Node �
 
 ```bash
 npm run docker:build
-docker run --rm -p 8080:8080 webdroid-agent
+docker run --rm -p 127.0.0.1:8080:8080 webdroid-agent
 ```
 
 然后用 Chrome 或 Edge 打开：
@@ -220,13 +237,13 @@ Docker 运行时不需要把 API Key 写进环境变量；继续在页面里的�
 
 | 变量 | 作用 |
 | --- | --- |
-| `PROXY_TOKEN` | 设置后，代理请求必须携带 `x-proxy-token: <token>` 或 `Authorization: Bearer <token>`，否则返回 401。页面会在运行时从同源 `GET /api/proxy-token` 获取该 token（仅同源返回、`Cache-Control: no-store`），无需重新构建前端。 |
+| `PROXY_TOKEN` | 设置后，代理请求必须携带 `x-proxy-token: <token>` 或 `Authorization: Bearer <token>`，否则返回 401。页面会在运行时从同源 `GET /api/proxy-token` 获取该 token（仅同源返回、`Cache-Control: no-store`），浏览器会在下一次请求时刷新超过 60 秒的缓存。 |
 | `PROXY_ALLOW_HOSTS` | 逗号分隔的上游主机白名单（如 `api.openai.com,dashscope.aliyuncs.com`；支持 `host:port` 与 `*.example.com` 通配）。设置后，不在名单内的 `Base URL` 返回 403。 |
 | `CSP_CONNECT_SRC` | 追加到前端 `Content-Security-Policy` 的 `connect-src` 的额外来源（空格分隔），用于自定义 OpenAI 兼容提供商端点。 |
 | `HOST` | 服务端监听地址，默认 `127.0.0.1`；Docker 镜像内已设为 `0.0.0.0`。 |
 
 > **自定义 Base URL 被拦截？** 只有浏览器**直连**模型接口时才会遇到：页面的 CSP 只放行内置服务商（OpenAI、Gemini、通义千问），填写其他 OpenAI 兼容地址（如 `https://api.moonshot.cn/v1`）时，浏览器会在请求发出前就拦下它，设置里的「测试连接」会提示 `blocked ... Content-Security-Policy (connect-src)`。按部署方式处理：
-> - **Docker / `docker compose`**：镜像构建时已设置 `VITE_OPENAI_PROXY_URL`，请求走同源 `/api/openai/...` 代理，**不受 `connect-src` 限制，无需任何设置**。
+> - Docker 和 `npm run build:proxy` 使用同源代理。浏览器只连接本站，上游地址由代理的 `PROXY_ALLOW_HOSTS` 控制。
 > - **`npm run build` + `npm start`（未设置 `VITE_OPENAI_PROXY_URL`）**：浏览器直连，设置 `CSP_CONNECT_SRC=https://api.moonshot.cn` 后重启。
 > - **静态托管（如 Cloudflare Pages）**：把该来源加入 `public/_headers` 的 `connect-src` 并重新部署。
 
@@ -630,6 +647,8 @@ src/
   App.tsx                     # 页面状态、业务流程和组件编排
   main.tsx                    # React 入口和全局样式加载
 scripts/
+  build-proxy.mjs             # 构建代理版并预压缩资源
+  verify-proxy.mjs            # 联合验证生产页面和 Node 服务
   bundle-budget.mjs           # 构建产物体积预算检查（build 自动执行）
   css-audit.mjs               # 扫描不再被引用的 CSS 选择器（启发式）
   trajectory-to-fixture.mjs   # 由 trajectory 生成脱敏重放夹具（Node 侧，无构建步骤）
@@ -655,16 +674,17 @@ test/
 npm test
 npm run lint
 npm run build
-npm run build:server
+npm run build:proxy
+npm run verify:proxy
 npm run css:audit   # 扫描不再被引用的 CSS 选择器（启发式，结果需人工确认）
 npm run build:budget  # 单独检查已有 dist 的包体预算（build 会自动跑）
 npm run eval
 npm run eval:holdout
 ```
 
-> `npm run build` 结束时会跑 `scripts/bundle-budget.mjs`：入口 chunk 上限 400 KiB、单个 chunk 上限 500 KiB、工具中心按需加载的 JS 和 CSS 上限 88 KiB、全部 JS 和 CSS 上限 1216 KiB，超了就让构建失败。临时排查可用 `BUNDLE_BUDGET_ENTRY_KB=500` 之类的环境变量放宽。
+> 两种前端构建结束时都会运行 `scripts/bundle-budget.mjs`：入口 chunk 上限 400 KiB、单个 chunk 上限 500 KiB、工具中心按需加载的 JS 和 CSS 上限 88 KiB、全部 JS 和 CSS 上限 1216 KiB，超了就让构建失败。临时排查可用 `BUNDLE_BUDGET_ENTRY_KB=500` 之类的环境变量放宽。
 >
-> 打包时 React 与 `@yume-chan/adb` 被拆成独立 chunk（见 `vite.config.ts`），入口 chunk 当前约 358 KiB，全部 JS 和 CSS 约 1194 KiB。Markdown 渲染栈不参与手动分块，否则 Vite 会把它预加载回入口，反而丢掉懒加载。
+> React 与 `@yume-chan/adb` 分别打包，首屏共用的小模块合并加载。配置抽屉、历史记录、工具中心和 Markdown 渲染器按需下载。具体大小见构建输出。
 
 从一次导出的 trajectory 生成重放夹具：
 

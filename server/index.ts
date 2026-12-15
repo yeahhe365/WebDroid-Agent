@@ -1,8 +1,10 @@
 import type { IncomingMessage, ServerResponse, Server, OutgoingHttpHeaders } from 'node:http'
+import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import path from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   OPENAI_PROXY_TOKEN_PATH,
@@ -145,19 +147,54 @@ async function serveStatic(
     return
   }
 
-  const pathToServe = await readableFilePath(resolvedPath, indexPath)
-  if (!pathToServe) {
+  const original = await readableFile(resolvedPath, indexPath)
+  if (!original) {
     response.writeHead(404)
     response.end()
     return
   }
 
-  response.writeHead(200, responseHeaders(pathToServe, distDir, extraConnectOrigins))
-  if (request.method === 'HEAD') {
+  const headers = responseHeaders(original.file, distDir, extraConnectOrigins)
+  const immutable = headers['Cache-Control'].includes('immutable')
+  const compressible = immutable && /\.(?:js|css|svg)$/.test(original.file)
+  if (compressible) headers.Vary = 'Accept-Encoding'
+  const selected = await selectRepresentation(original, compressible, request.headers['accept-encoding'])
+  if (!selected) {
+    response.writeHead(406, { Vary: 'Accept-Encoding', 'Cache-Control': 'no-store' })
     response.end()
     return
   }
-  createReadStream(pathToServe).pipe(response)
+
+  const { file, size, mtimeMs, encoding } = selected
+  // A deployment can preserve mtimes and file sizes. Hash the small, mutable
+  // shell and icons so a new index always invalidates the cached version.
+  const body = !immutable && size <= 64 * 1024 ? await readFile(file) : undefined
+  const tag = body
+    ? '"' + createHash('sha256').update(body).digest('base64url') + '"'
+    : 'W/"' + [size, mtimeMs, encoding].join('-') + '"'
+  headers.ETag = tag
+  if (encoding !== 'identity') headers['Content-Encoding'] = encoding
+  if (request.headers['if-none-match']?.split(',').some(value =>
+    value.trim() === '*' || value.trim().replace(/^W\//, '') === tag.replace(/^W\//, ''))) {
+    response.writeHead(304, headers)
+    response.end()
+    return
+  }
+
+  headers['Content-Length'] = body?.length ?? size
+  response.writeHead(200, headers)
+  if (request.method === 'HEAD') {
+    response.end()
+  } else if (body) {
+    response.end(body)
+  } else {
+    // A cancelled download must close its file descriptor as well.
+    try {
+      await pipeline(createReadStream(file), response)
+    } catch (error) {
+      if (!response.destroyed) throw error
+    }
+  }
 }
 
 function safeRequestPath(requestUrl: string | undefined): string | null {
@@ -178,33 +215,42 @@ function isPathInside(candidatePath: string, rootPath: string): boolean {
   return relativePath === '' || (!relativePath.startsWith('..') && !path.isAbsolute(relativePath))
 }
 
-async function readableFilePath(
-  candidatePath: string,
-  indexPath: string,
-): Promise<string | null> {
-  const directFilePath = await filePathIfReadable(candidatePath)
-  if (directFilePath) {
-    return directFilePath
-  }
+type StaticFile = { file: string; size: number; mtimeMs: number }
 
-  if (!path.extname(candidatePath)) {
-    return filePathIfReadable(indexPath)
-  }
-
-  return null
+async function readableFile(candidate: string, index: string) {
+  // Compression sidecars are representations, never independent resources.
+  if (/\.(?:br|gz)$/i.test(candidate)) return null
+  return await fileInfo(candidate) ?? (path.extname(candidate) ? null : fileInfo(index))
 }
 
-async function filePathIfReadable(candidatePath: string): Promise<string | null> {
+async function fileInfo(file: string): Promise<StaticFile | null> {
   try {
-    const info = await stat(candidatePath)
-    if (info.isFile()) {
-      return candidatePath
-    }
+    const info = await stat(file)
+    return info.isFile() ? { file, size: info.size, mtimeMs: info.mtimeMs } : null
   } catch {
     return null
   }
+}
 
-  return null
+async function selectRepresentation(original: StaticFile, compressible: boolean, accept = '') {
+  const weights = new Map<string, number>()
+  for (const token of accept.toLowerCase().split(',')) {
+    const match = /^(br|gzip|identity|\*)(?:\s*;\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/.exec(token.trim())
+    if (match) weights.set(match[1], Number(match[2] ?? 1))
+  }
+  // Without an explicit preference, identity is the last resort. Equal
+  // qualities prefer Brotli, then gzip. An explicit q=0 overrides '*'.
+  const wildcard = weights.get('*')
+  const identity = weights.get('identity') ?? (wildcard === 0 ? 0 : undefined)
+  if (compressible) {
+    const weight = (name: string) => weights.get(name) ?? wildcard ?? 0
+    for (const encoding of ['br', 'gzip'].sort((a, b) => weight(b) - weight(a))) {
+      if (weight(encoding) <= 0 || weight(encoding) < (identity ?? 0)) continue
+      const variant = await fileInfo(original.file + (encoding === 'br' ? '.br' : '.gz'))
+      if (variant && variant.mtimeMs >= original.mtimeMs) return { ...variant, encoding }
+    }
+  }
+  return identity === 0 ? null : { ...original, encoding: 'identity' }
 }
 
 const MIME_TYPES: Record<string, string> = {

@@ -16,8 +16,7 @@ const FOCUSABLE_SELECTOR = [
 function getFocusable(container: HTMLElement) {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
     (element) =>
-      !element.hasAttribute('disabled') &&
-      element.getAttribute('aria-hidden') !== 'true' &&
+      !element.matches(':disabled, [disabled]') &&
       element.tabIndex >= 0 &&
       !element.closest('[inert], [hidden], [aria-hidden="true"]') &&
       !element.closest('details:not([open]) > :not(summary)') &&
@@ -75,7 +74,8 @@ export function useDialogFocusTrap({
     focusInitial()
 
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key !== 'Tab' || trapStack[trapStack.length - 1] !== trapId) {
+      if (event.key !== 'Tab' || event.isComposing || event.ctrlKey || event.altKey || event.metaKey ||
+          event.defaultPrevented || trapStack[trapStack.length - 1] !== trapId) {
         return
       }
       const elements = getFocusable(root)

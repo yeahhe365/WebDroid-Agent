@@ -32,6 +32,7 @@ Docker:
 - [Requirements](#requirements)
 - [Quick Start](#quick-start)
 - [Configuration](#configuration)
+- [Node and NAS deployment](#node-and-nas-deployment)
 - [Docker Deployment](#docker-deployment)
 - [Action Protocol](#action-protocol)
 - [Device Control Details](#device-control-details)
@@ -134,9 +135,11 @@ Common commands:
 ```bash
 npm test
 npm run lint
-npm run build
-npm run build:server   # required for Docker / npm start proxy
-npm run preview
+npm run build          # static site
+npm run preview        # preview the static site
+npm run build:proxy    # Node, NAS and Docker
+npm run verify:proxy   # test the release locally without calling a model
+npm start              # start the Node service
 ```
 
 ## Configuration
@@ -169,11 +172,25 @@ The app stores these values in the current browser's `localStorage`:
 - `Task templates`: a local library beside the chat composer. Use `{{date}}` to mark fields; repeated field names share a value. Applying one fills a draft and still requires the user to send it.
 - In `Skills`, manage automatic learning and suggestions separately. The model treats skill content as guidance. You can enable a trial manually. Automatic activation requires verified success after actual use.
 
-The API key stays in the browser only for static deployments. Docker deployments send model requests to the same-origin local proxy first, then the container's Node service forwards them to the configured model API so the browser does not need CORS access to the model provider.
+Settings and chat history are stored in the browser. In proxy mode the browser sends the API key and model request to the proxy, which forwards both to the provider. Use a proxy you trust.
+
+## Node and NAS deployment
+
+After installing dependencies, run these commands from the repository root.
+
+```bash
+npm run build:proxy
+npm run verify:proxy
+npm start
+```
+
+The proxy build produces `dist/` and `dist-server/`, including Brotli and gzip copies of larger JS, CSS and SVG assets. Deploy both directories together and keep the ESM setting (`"type": "module"` in `package.json`). WebUSB needs a trusted HTTPS origin when accessing the NAS from another device.
+
+Both builds overwrite `dist/`. Use `npm run build` for static hosting and `npm run build:proxy` for the NAS. Running `npm run build:server` alone only compiles the server and leaves the browser's routing unchanged. After startup, check `/healthz` and open **Device & model**. The label next to **Model settings** should read **Via proxy** for OpenAI and Qwen. Gemini always shows **Direct**.
 
 ## Docker Deployment
 
-The Docker image builds the same frontend app and enables a small local Node service (TypeScript compiled to `dist-server/`):
+The image runs `npm run build:proxy` automatically.
 
 - WebUSB/WebADB still runs in the browser.
 - The frontend posts through the same-origin `/api/openai/chat/completions` proxy envelope. Official OpenAI sets the upstream path to `/responses` inside that envelope; compatible providers use `/chat/completions`.
@@ -185,7 +202,7 @@ Build and run:
 
 ```bash
 npm run docker:build
-docker run --rm -p 8080:8080 webdroid-agent
+docker run --rm -p 127.0.0.1:8080:8080 webdroid-agent
 ```
 
 Then open this URL in Chrome or Edge:
@@ -214,13 +231,13 @@ The defaults are deliberately conservative: the published port binds to `127.0.0
 
 | Variable | Effect |
 | --- | --- |
-| `PROXY_TOKEN` | When set, proxy requests must carry `x-proxy-token: <token>` or `Authorization: Bearer <token>`; otherwise the proxy answers 401. The UI reads it at runtime from same-origin `GET /api/proxy-token` (`Cache-Control: no-store`, same-origin only), so no frontend rebuild is needed. |
+| `PROXY_TOKEN` | When set, proxy requests must carry `x-proxy-token: <token>` or `Authorization: Bearer <token>`; otherwise the proxy answers 401. The UI reads it at runtime from same-origin `GET /api/proxy-token` (`Cache-Control: no-store`, same-origin only). The browser refreshes its cached token on the first request after 60 seconds. |
 | `PROXY_ALLOW_HOSTS` | Comma-separated upstream host allowlist (e.g. `api.openai.com,dashscope.aliyuncs.com`; supports `host:port` and `*.example.com`). Non-matching `Base URL` hosts receive 403. |
 | `CSP_CONNECT_SRC` | Extra space-separated origins appended to the frontend `Content-Security-Policy` `connect-src`, for custom OpenAI-compatible provider endpoints. |
 | `HOST` | Server listen address, default `127.0.0.1`; the Docker image sets `0.0.0.0`. |
 
 > **Custom Base URL blocked?** This only affects the browser calling the model API **directly**: the page's CSP allows just the built-in providers (OpenAI, Gemini, Qwen), so any other OpenAI-compatible address (for example `https://api.moonshot.cn/v1`) is refused before the request is sent, and Settings → "Test connection" reports `blocked ... Content-Security-Policy (connect-src)`. What to do depends on the deployment:
-> - **Docker / `docker compose`**: the image is built with `VITE_OPENAI_PROXY_URL`, so requests go through the same-origin `/api/openai/...` proxy and are **not subject to `connect-src` — no action needed**.
+> - Docker and `npm run build:proxy` use the same-origin proxy. The browser connects to this site and the proxy checks upstream hosts against `PROXY_ALLOW_HOSTS`.
 > - **`npm run build` + `npm start` (no `VITE_OPENAI_PROXY_URL`)**: the browser connects directly; set `CSP_CONNECT_SRC=https://api.moonshot.cn` and restart.
 > - **Static hosting (for example Cloudflare Pages)**: add the origin to `connect-src` in `public/_headers` and redeploy.
 
@@ -624,6 +641,8 @@ src/
   App.tsx                     # page state, workflow logic, and component composition
   main.tsx                    # React entrypoint and global style loading
 scripts/
+  build-proxy.mjs             # builds and precompresses proxy assets
+  verify-proxy.mjs            # verifies the built client and Node service together
   bundle-budget.mjs           # enforces build output size budgets (runs inside build)
   css-audit.mjs               # reports CSS selectors no longer referenced (heuristic)
   trajectory-to-fixture.mjs   # derives sanitised replay fixtures from a trajectory (bare Node, no build step)
@@ -649,16 +668,17 @@ test/
 npm test
 npm run lint
 npm run build
-npm run build:server
+npm run build:proxy
+npm run verify:proxy
 npm run css:audit   # reports CSS selectors no longer referenced (heuristic; confirm by hand)
 npm run build:budget  # check the budgets of an existing dist (build runs it too)
 npm run eval
 npm run eval:holdout
 ```
 
-> `npm run build` finishes with `scripts/bundle-budget.mjs`: 400 KiB for the entry chunk, 500 KiB for any single chunk, 88 KiB for the on-demand Tools JS and CSS, and 1216 KiB for all emitted JS and CSS. Exceeding one fails the build. Override a budget for a one-off look with e.g. `BUNDLE_BUDGET_ENTRY_KB=500`.
+> Both frontend builds run `scripts/bundle-budget.mjs`. The limits are 400 KiB for the entry chunk, 500 KiB for any single chunk, 88 KiB for the on-demand Tools JS and CSS, and 1216 KiB for all emitted JS and CSS. Exceeding one fails the build. Override a budget for a one-off look with e.g. `BUNDLE_BUDGET_ENTRY_KB=500`.
 >
-> React and `@yume-chan/adb` are split into their own chunks (see `vite.config.ts`), which currently leaves the entry chunk at about 358 KiB and all emitted JS and CSS at about 1194 KiB. The Markdown stack is deliberately not chunked by hand: doing so makes Vite preload it from the entry and undoes the lazy import.
+> React and `@yume-chan/adb` have separate chunks. Small shared startup modules load together. The configuration drawer, history, Tools and Markdown renderer load on demand. Build output reports the current sizes.
 
 Derive replay fixtures from an exported trajectory:
 

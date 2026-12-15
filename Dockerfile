@@ -9,8 +9,7 @@ FROM node:22-bookworm-slim AS build
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-ENV VITE_OPENAI_PROXY_URL=/api/openai/chat/completions
-RUN npm run build && npm run build:server
+RUN npm run build:proxy
 
 FROM node:22-bookworm-slim AS runner
 
@@ -22,7 +21,7 @@ ENV PORT=8080
 ENV HOST=0.0.0.0
 COPY package*.json ./
 COPY --from=build /app/dist ./dist
-COPY --from=build /app/dist-server ./dist-server
+COPY --from=build /app/dist-server/index.js /app/dist-server/openAiProxy.js ./dist-server/
 EXPOSE 8080
 
 CMD ["node", "dist-server/index.js"]

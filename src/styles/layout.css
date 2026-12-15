@@ -625,10 +625,11 @@ button.status:focus-visible {
   color: var(--text-muted);
   display: flex;
   font-size: var(--text-sm);
+  gap: var(--space-3);
   inset: 0;
   justify-content: center;
   position: fixed;
-  z-index: var(--z-settings);
+  z-index: var(--z-confirm);
 }
 
 .log-loading {

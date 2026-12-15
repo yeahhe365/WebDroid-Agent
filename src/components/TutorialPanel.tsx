@@ -2,6 +2,7 @@ import { ChevronDown, Hand, MessageSquare, SlidersHorizontal, Usb, X } from 'luc
 import { useLayoutEffect, useRef } from 'react'
 import type { AppCopy } from '../lib/appCopy'
 import { useOverlayLayer } from '../hooks/useOverlayLayer'
+import '../styles/tutorial-panel.css'
 
 type TutorialPanelProps = {
   copy: AppCopy

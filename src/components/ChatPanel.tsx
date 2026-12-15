@@ -48,6 +48,7 @@ import { LazyMarkdownContent } from './LazyMarkdownContent'
 import { ReadAloud } from './ReadAloud'
 import { lazyWithRetry } from '../lib/lazyWithRetry'
 import { PendingActionCard } from './PendingActionCard'
+import { PanelLoading } from './PanelLoading'
 import type { RunProgressOutcome } from './RunProgressBlock'
 
 type ChatPanelProps = {
@@ -161,6 +162,9 @@ export function ChatPanel({
   const [submissionModes, setSubmissionModes] = useState<Record<string, ChatSubmissionMode>>({})
   const [templateRequest, setTemplateRequest] = useState<{ source: string; create: boolean } | null>(null)
   const [composerThreadId, setComposerThreadId] = useState(activeThreadId)
+  // Keep the search query and paging position after the first visit.
+  const [historyVisited, setHistoryVisited] = useState(historySidebarOpen)
+  if (historySidebarOpen && !historyVisited) setHistoryVisited(true)
   if (composerThreadId !== activeThreadId) {
     setComposerThreadId(activeThreadId)
     setTemplateRequest(null)
@@ -377,7 +381,7 @@ export function ChatPanel({
           tabIndex={-1}
         />
       ) : null}
-      <Suspense fallback={null}>
+      {historyVisited && <Suspense fallback={historySidebarOpen ? <PanelLoading onCancel={onCloseHistorySidebar} /> : null}>
         <ChatHistorySidebar
           activeThreadId={activeThreadId}
           busyTask={busyTask}
@@ -398,7 +402,7 @@ export function ChatPanel({
           }}
           threadSummaries={threadSummaries}
         />
-      </Suspense>
+      </Suspense>}
       <div className="panel-title conversation-panel-title chat-shell-header">
         <div className="panel-title-main">
           <IconButton
@@ -614,7 +618,7 @@ export function ChatPanel({
               status={exchange.kind === 'question' ? 'awaiting_review' : 'awaiting_takeover'}
             />
           </Suspense>
-        ) : !isBusy && sessionSummary ? (
+        ) : !isBusy && sessionSummary && sessionSummary.status !== 'idle' && sessionSummary.status !== 'done' && sessionSummary.status !== 'running' ? (
           <Suspense fallback={null}>
             <NeedsYouCard
               failureClass={sessionSummary.latestFailureClass}
@@ -790,7 +794,7 @@ export function ChatPanel({
         </div>
       </form>
       {templateRequest ? (
-        <Suspense fallback={null}>
+        <Suspense fallback={<PanelLoading onCancel={() => setTemplateRequest(null)} />}>
           <TaskTemplateDialog {...templateRequest} onApply={applyTemplate} onClose={() => setTemplateRequest(null)} />
         </Suspense>
       ) : null}

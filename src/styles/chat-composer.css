@@ -278,6 +278,13 @@
   .chat-composer-modes button {
     padding-inline: var(--space-2);
   }
+
+  .chat-model-button {
+    font-size: var(--text-xs);
+    gap: var(--space-1);
+    padding-inline: var(--space-1);
+  }
+  .chat-model-button svg:last-child { display: none; }
 }
 .voice-open, .queue-open { display:inline-flex; align-items:center; justify-content:center; color:var(--accent-soft-text); border:0; background:transparent; padding:0; font:inherit; }
 .voice-open { height:34px; width:32px; flex:none; border-radius:10px; color:var(--text-muted); }

@@ -51,7 +51,7 @@ import { useRoutes } from './hooks/useRoutes'
 import { useAutomations } from './hooks/useAutomations'
 import { createModelRouter, wrapModelClient } from './lib/modelRouter'
 import { useAgentRunController } from './hooks/useAgentRunController'
-import { useConfigTargetScroll } from './hooks/useConfigTargetScroll'
+import type { ConfigTarget } from './components/configTargets'
 import { useDeviceController } from './hooks/useDeviceController'
 import { useAgentSessionHistory } from './hooks/useAgentSessionHistory'
 import { useBodyOverflow } from './hooks/useBodyOverflow'
@@ -71,6 +71,7 @@ import { useRunLog } from './hooks/useRunLog'
 import { useStorageEstimate } from './hooks/useStorageEstimate'
 import { AppProvider } from './components/AppContext'
 import { AppTopbar } from './components/AppTopbar'
+import { PanelLoading } from './components/PanelLoading'
 import { isWebUsbSupported } from './adapters/webUsbSupport'
 import { createChatDrafts, focusChatComposer } from './lib/chatComposer'
 import { DeviceQuickControls } from './components/DeviceQuickControls'
@@ -213,7 +214,8 @@ function App() {
     settings.taskNotificationsEnabled,
   )
   const [themeMode, setThemeMode] = useState(settings.themeMode)
-  const [configSidebarOpen, setConfigSidebarOpen] = useState(false)
+  const [configView, setConfigView] = useState<ConfigTarget | 'overview' | null>(null)
+  const configSidebarOpen = configView !== null
   const {
     containerRef: workspaceSplitRef,
     handleProps: workspaceSplitHandleProps,
@@ -224,7 +226,6 @@ function App() {
     defaultSplit: 52,
     storageKey: WORKSPACE_SPLIT_STORAGE_KEY,
   })
-  const openConfigTarget = useConfigTargetScroll(configSidebarOpen, setConfigSidebarOpen)
   type WorkspaceTab = 'phone' | 'chat'
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('chat')
   const [setupDismissed, setSetupDismissed] = useState(() => {
@@ -419,16 +420,16 @@ function App() {
     setSettingsOpen(false)
     setTutorialOpen(false)
     setInspect(null)
-    openConfigTarget('model')
-  }, [dismissSetup, openConfigTarget])
+    setConfigView('model')
+  }, [dismissSetup])
   const handleConfigureDeviceFromSetup = useCallback(() => {
     dismissSetup()
     setWorkspaceTab('phone')
     setSettingsOpen(false)
     setTutorialOpen(false)
     setInspect(null)
-    openConfigTarget('device')
-  }, [dismissSetup, openConfigTarget])
+    setConfigView('device')
+  }, [dismissSetup])
   const handleReadinessClick = useCallback(() => {
     if (agentReady) {
       return
@@ -676,7 +677,7 @@ function App() {
   const originalPhone = device.findTaskPhone(ensureSession().deviceBinding?.key)
   const openStudio = (page: StudioPage) => {
     setTutorialOpen(false)
-    setConfigSidebarOpen(false)
+    setConfigView(null)
     setHistorySidebarOpen(false)
     setInspect(null)
     setSettingsOpen(false)
@@ -736,16 +737,6 @@ function App() {
     })
   }, [runtimeModel])
 
-  const handleOpenConfigTarget = useCallback(
-    (target: Parameters<typeof openConfigTarget>[0]) => {
-      setSettingsOpen(false)
-      setTutorialOpen(false)
-      setInspect(null)
-      setHistorySidebarOpen(false)
-      openConfigTarget(target)
-    },
-    [openConfigTarget],
-  )
   const handleOpenConfig = useCallback(() => {
     // The drawer only exists inside the workspace branch. Opening it from the setup
     // page used to flip aria-expanded and render nothing, leaving a dead toggle.
@@ -754,14 +745,14 @@ function App() {
     setTutorialOpen(false)
     setInspect(null)
     setHistorySidebarOpen(false)
-    setConfigSidebarOpen((current) => !current)
+    setConfigView((current) => current ? null : 'overview')
   }, [dismissSetup])
   const handleToggleInspect = useCallback(() => {
     // Same as handleOpenConfig: the run-log drawer lives in the workspace branch.
     dismissSetup()
     setSettingsOpen(false)
     setTutorialOpen(false)
-    setConfigSidebarOpen(false)
+    setConfigView(null)
     setHistorySidebarOpen(false)
     setInspect((current) => current ? null : {})
   }, [dismissSetup])
@@ -925,7 +916,7 @@ function App() {
   function handleReopenSetup() {
     setSettingsOpen(false)
     setTutorialOpen(false)
-    setConfigSidebarOpen(false)
+    setConfigView(null)
     setInspect(null)
     setHistorySidebarOpen(false)
     setSetupDismissed(false)
@@ -994,7 +985,7 @@ function App() {
 
   function openSettings() {
     setTutorialOpen(false)
-    setConfigSidebarOpen(false)
+    setConfigView(null)
     setInspect(null)
     setHistorySidebarOpen(false)
     setSettingsOpen(true)
@@ -1002,7 +993,7 @@ function App() {
 
   function toggleTutorial() {
     setSettingsOpen(false)
-    setConfigSidebarOpen(false)
+    setConfigView(null)
     setInspect(null)
     setHistorySidebarOpen(false)
     setTutorialOpen((current) => !current)
@@ -1081,8 +1072,6 @@ function App() {
   ])
 
   useOverlayLayer(runLogOpen, () => setInspect(null))
-  // Keep Escape handling active while the lazy configuration drawer loads.
-  useOverlayLayer(configSidebarOpen, () => setConfigSidebarOpen(false))
   useDialogFocusTrap({
     active: runLogOpen,
     containerRef: runLogDrawerRef,
@@ -1130,13 +1119,7 @@ function App() {
           onToggleTutorial={toggleTutorial}
         />
 
-        <Suspense
-          fallback={
-            <div className="panel-loading" role="status">
-              {copy.loadingPanel}
-            </div>
-          }
-        >
+        <Suspense fallback={<PanelLoading onCancel={() => settingsOpen ? setSettingsOpen(false) : setTutorialOpen(false)} />}>
           {settingsOpen ? (
             <SettingsDialog
               copy={copy}
@@ -1190,7 +1173,7 @@ function App() {
           ) : null}
         </Suspense>
 
-        {studio && <Suspense fallback={<div className="panel-loading" role="status">{copy.loadingPanel}</div>}>
+        {studio && <Suspense fallback={<PanelLoading onCancel={closeStudio} />}>
           <Studio zh={zh} initial={studio} close={closeStudio}
             ask={{ zh, screen: device.connected && !device.frameStale ? device.displayedScreenshot : null,
               onRefresh: device.connected ? device.actions.onCaptureScreen : undefined,
@@ -1217,7 +1200,7 @@ function App() {
           />
         </Suspense>}
         {sensitiveActionRequest ? (
-          <Suspense fallback={null}>
+          <Suspense fallback={<PanelLoading onCancel={() => settleSensitiveActionRequest(false)} />}>
             <SensitiveActionDialog
               copy={copy}
               request={sensitiveActionRequest}
@@ -1227,7 +1210,7 @@ function App() {
           </Suspense>
         ) : null}
 
-        <Suspense fallback={null}>
+        {clearHistoryConfirmOpen && <Suspense fallback={<PanelLoading onCancel={() => setClearHistoryConfirmOpen(false)} />}>
           <ConfirmDialog
             cancelLabel={copy.cancel}
             confirmLabel={copy.clearChatHistoryConfirmAction}
@@ -1237,12 +1220,12 @@ function App() {
             onConfirm={() => {
               void confirmClearChatHistory()
             }}
-            open={clearHistoryConfirmOpen}
+            open
             title={copy.clearChatHistoryConfirmTitle}
           />
-        </Suspense>
+        </Suspense>}
 
-        {confirmingPhone && <Suspense fallback={null}>
+        {confirmingPhone && <Suspense fallback={<PanelLoading onCancel={() => settlePhone(false)} />}>
           <ConfirmDialog
             open
             title={zh ? '确认原手机' : 'Confirm the original phone'}
@@ -1257,7 +1240,7 @@ function App() {
         </Suspense>}
 
         {unrestrictedConfirmOpen ? (
-          <Suspense fallback={null}>
+          <Suspense fallback={<PanelLoading onCancel={() => settleUnrestrictedModeConfirmation(false)} />}>
             <UnrestrictedModeConfirmDialog
               copy={copy}
               onCancel={() => settleUnrestrictedModeConfirmation(false)}
@@ -1447,27 +1430,28 @@ function App() {
               </div>
             </section>
 
-            <Suspense fallback={<div className="panel-loading" role="status" aria-live="polite">{copy.loadingPanel}</div>}>
-            <ConfigSidebar
-              deviceActions={{ ...device.actions, onUnrestrictedModeChange: handleUnrestrictedModeChange }}
-              deviceOptions={device.options}
-              deviceState={device.state}
-              isOpen={configSidebarOpen}
-              memoryEnabled={memoryEnabled}
-              modelConfig={modelConfig}
-              actionProtocol={actionProtocol}
-              onModelConfigChange={updateConfig}
-              onActionProtocolChange={setActionProtocol}
-              onMemoryEnabledChange={setMemoryEnabled}
-              onScreenBlackoutDuringAutoControlChange={setScreenBlackoutDuringAutoControl}
-              onSelectTarget={handleOpenConfigTarget}
-              onStreamResponsesChange={setStreamResponses}
-              onTestConnection={handleTestModelConnection}
-              onToggleOpen={handleOpenConfig}
-              screenBlackoutDuringAutoControl={screenBlackoutDuringAutoControl}
-              streamResponses={streamResponses}
-            />
-            </Suspense>
+            {configSidebarOpen && (
+              <Suspense fallback={<PanelLoading onCancel={() => setConfigView(null)} />}>
+                <ConfigSidebar
+                  deviceActions={{ ...device.actions, onUnrestrictedModeChange: handleUnrestrictedModeChange }}
+                  deviceOptions={device.options}
+                  deviceState={device.state}
+                  target={configView === 'overview' ? null : configView}
+                  memoryEnabled={memoryEnabled}
+                  modelConfig={modelConfig}
+                  actionProtocol={actionProtocol}
+                  onModelConfigChange={updateConfig}
+                  onActionProtocolChange={setActionProtocol}
+                  onMemoryEnabledChange={setMemoryEnabled}
+                  onScreenBlackoutDuringAutoControlChange={setScreenBlackoutDuringAutoControl}
+                  onStreamResponsesChange={setStreamResponses}
+                  onTestConnection={handleTestModelConnection}
+                  onClose={() => setConfigView(null)}
+                  screenBlackoutDuringAutoControl={screenBlackoutDuringAutoControl}
+                  streamResponses={streamResponses}
+                />
+              </Suspense>
+            )}
 
             {runLogOpen ? (
               <div className="inspect-drawer-root">
@@ -1527,13 +1511,13 @@ function App() {
           </>
         )}
       </main>
-      <Suspense fallback={null}>
+      {toasts.length > 0 && <Suspense fallback={null}>
         <ToastViewport
           dismissLabel={copy.dismissNotification}
           onDismiss={dismissToast}
           toasts={toasts}
         />
-      </Suspense>
+      </Suspense>}
     </AppProvider>
   )
 }

@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { brotliCompressSync, gzipSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { Server } from 'node:http'
@@ -85,6 +86,97 @@ describe('createWebDroidServer', () => {
     const response = await fetch(`${serverUrl}/app.js`, { method: 'HEAD' })
 
     expect(response.headers.get('cache-control')).toBe('no-cache')
+  })
+
+  it('revalidates the shell and serves a same-length replacement even with a preserved timestamp', async () => {
+    const serverUrl = await listen(createWebDroidServer({ distDir: distDir! }))
+    const shell = path.join(distDir!, 'index.html')
+    const time = new Date(1000)
+    await utimes(shell, time, time)
+    const first = await fetch(serverUrl)
+    const etag = first.headers.get('etag')
+    expect(etag).toBeTruthy()
+    await first.text()
+    const headers = { 'If-None-Match': '"other", ' + etag }
+    const fresh = await fetch(serverUrl + '/thread/1', { headers })
+    expect(fresh.status).toBe(304)
+    expect(await fresh.text()).toBe('')
+    expect(fresh.headers.get('etag')).toBe(etag)
+    expect(fresh.headers.get('cache-control')).toBe('no-cache')
+    expect(fresh.headers.get('content-security-policy')).toBeTruthy()
+    await writeFile(shell, '<main>NewDroid</main>')
+    await utimes(shell, time, time)
+    const changed = await fetch(serverUrl, { headers })
+    expect(changed.status).toBe(200)
+    expect(changed.headers.get('etag')).not.toBe(etag)
+    expect(await changed.text()).toBe('<main>NewDroid</main>')
+  })
+
+  it.each([
+    ['br, gzip', 'br'],
+    ['br;q=0, gzip', 'gzip'],
+    ['gzip;q=0.9, br;q=0.2', 'gzip'],
+    ['BR;Q=0.5, gzip;q=0.3', 'br'],
+    ['br;q=0, *;q=0.8', 'gzip'],
+    ['identity, br;q=0.3', null],
+    ['gzip;q=0, br;q=0', null],
+    ['identity', null],
+    ['deflate', null],
+  ])('negotiates %s without changing the JavaScript content or MIME type', async (accept, encoding) => {
+    const url = await listen(createWebDroidServer({ distDir: distDir! })) + '/assets/index-abc123.js'
+    const file = path.join(distDir!, 'assets/index-abc123.js')
+    const body = 'console.log("asset")'
+    const br = brotliCompressSync(body)
+    const gz = gzipSync(body)
+    await writeFile(file + '.br', br)
+    await writeFile(file + '.gz', gz)
+    const headers = { 'Accept-Encoding': accept }
+    const response = await fetch(url, { headers })
+    expect(response.headers.get('content-type')).toBe('text/javascript; charset=utf-8')
+    expect(response.headers.get('vary')).toBe('Accept-Encoding')
+    expect(response.headers.get('content-encoding')).toBe(encoding)
+    expect(response.headers.get('content-length')).toBe(String(
+      encoding === 'br' ? br.length : encoding === 'gzip' ? gz.length : body.length,
+    ))
+    expect(await response.text()).toBe(body)
+    const head = await fetch(url, { method: 'HEAD', headers })
+    expect(head.headers.get('content-encoding')).toBe(encoding)
+    expect(head.headers.get('content-length')).toBe(response.headers.get('content-length'))
+    expect(await head.text()).toBe('')
+  })
+
+  it('uses only current sidecars and keeps validators specific to the selected representation', async () => {
+    const url = await listen(createWebDroidServer({ distDir: distDir! })) + '/assets/index-abc123.js'
+    const file = path.join(distDir!, 'assets/index-abc123.js')
+    await writeFile(file + '.br', brotliCompressSync('obsolete'))
+    await utimes(file + '.br', 1, 1)
+    await writeFile(file + '.gz', gzipSync('console.log("asset")'))
+    const response = await fetch(url, { headers: { 'Accept-Encoding': 'br, gzip' } })
+    expect(response.headers.get('content-encoding')).toBe('gzip')
+    expect(await response.text()).toBe('console.log("asset")')
+    const tag = response.headers.get('etag')!
+    expect(tag).toBeTruthy()
+    const cached = await fetch(url, { headers: { 'Accept-Encoding': 'gzip', 'If-None-Match': tag } })
+    expect(cached.status).toBe(304)
+    expect(cached.headers.get('vary')).toBe('Accept-Encoding')
+    const original = await fetch(url, { headers: { 'Accept-Encoding': 'br', 'If-None-Match': tag } })
+    expect(original.status).toBe(200)
+    expect(original.headers.get('content-encoding')).toBeNull()
+    expect(original.headers.get('etag')).not.toBe(tag)
+    expect(await original.text()).toBe('console.log("asset")')
+  })
+
+  it('does not serve obsolete entry files, orphaned sidecars or an explicitly refused encoding', async () => {
+    const url = await listen(createWebDroidServer({ distDir: distDir! }))
+    await writeFile(path.join(distDir!, 'index.html.br'), brotliCompressSync('obsolete'))
+    await writeFile(path.join(distDir!, 'assets/removed.js.br'), brotliCompressSync('obsolete'))
+    const headers = { 'Accept-Encoding': 'br' }
+    expect(await (await fetch(url, { headers })).text()).toBe('<main>WebDroid</main>')
+    expect((await fetch(url + '/assets/removed.js', { headers })).status).toBe(404)
+    expect((await fetch(url + '/assets/removed.js.br', { headers })).status).toBe(404)
+    const refused = await fetch(url + '/assets/index-abc123.js', { headers: { 'Accept-Encoding': 'br, identity;q=0' } })
+    expect(refused.status).toBe(406)
+    expect(refused.headers.get('vary')).toBe('Accept-Encoding')
   })
 
   it('appends extra CSP connect-src origins from server options', async () => {

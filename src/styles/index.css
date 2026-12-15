@@ -4,9 +4,7 @@
 @import './setup-home.css';
 @import './controls.css';
 @import './compact-section.css';
-@import './installed-apps.css';
 @import './direct-commands.css';
-@import './device-doctor.css';
 @import './phone-stage.css';
 @import './conversation-panel.css';
 @import './chat-panel.css';
@@ -15,9 +13,6 @@
 @import './markdown-content.css';
 @import './agent-step-card.css';
 @import './run-progress.css';
-@import './tutorial-panel.css';
 @import './sensitive-action-dialog.css';
-@import './toast.css';
-@import './run-log.css';
 @import './screenshot-lightbox.css';
 @import './responsive.css';

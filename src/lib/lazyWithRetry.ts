@@ -1,45 +1,35 @@
 import { lazy, type ComponentType } from 'react'
 
 const RETRY_FLAG = 'webdroid-lazy-chunk-retry'
+const LOAD_ERROR = /failed to fetch dynamically imported module|error loading dynamically imported module|importing a module script failed|unable to preload css/i
 
-/**
- * Deploying a new build invalidates old hashed chunks. An open tab that lazily
- * loads Settings or Markdown then hits a failed import and, without this,
- * unmounts the whole app through the top-level error boundary.
- *
- * On the first failure we reload once (which fetches the new index/chunks). If
- * it still fails, the error is re-thrown to the normal boundary.
- */
-// The factory is generic over each component's props; `any` keeps the wrapper
-// transparent instead of forcing every caller through a cast.
+// A stale tab can refer to files removed by a deployment. A successful import
+// of a different panel must not clear the guard during the next page load.
+function canReload(error: unknown) {
+  if (!(error instanceof Error) || !LOAD_ERROR.test(error.message) ||
+      typeof window === 'undefined' || navigator.onLine === false) return false
+  try {
+    const now = Date.now()
+    if (Number(sessionStorage.getItem(RETRY_FLAG)) > now) return false
+    const expiry = String(now + 60_000)
+    sessionStorage.setItem(RETRY_FLAG, expiry)
+    return sessionStorage.getItem(RETRY_FLAG) === expiry
+  } catch {
+    // Without persistent state we cannot limit automatic reloads.
+    return false
+  }
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function lazyWithRetry(factory: () => Promise<{ default: ComponentType<any> }>) {
   return lazy(async () => {
     try {
-      const module = await factory()
-      try {
-        sessionStorage.removeItem(RETRY_FLAG)
-      } catch {
-        // Session storage may be unavailable; retry still works per page load.
-      }
-      return module
+      return await factory()
     } catch (error) {
-      let alreadyRetried = false
-      try {
-        alreadyRetried = sessionStorage.getItem(RETRY_FLAG) === '1'
-        if (!alreadyRetried) {
-          sessionStorage.setItem(RETRY_FLAG, '1')
-        }
-      } catch {
-        // Ignore storage failures and fall through to the error boundary.
-      }
-
-      if (!alreadyRetried && typeof window !== 'undefined') {
-        window.location.reload()
-        // Keep Suspense pending while the reload happens.
-        return new Promise<never>(() => undefined)
-      }
-      throw error
+      if (!canReload(error)) throw error
+      window.location.reload()
+      // Keep Suspense pending while the reload happens.
+      return new Promise<never>(() => undefined)
     }
   })
 }

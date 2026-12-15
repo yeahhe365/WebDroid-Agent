@@ -1,4 +1,5 @@
-const tokenCache = new Map<string, Promise<string | undefined>>()
+const TOKEN_TTL_MS = 60_000
+const tokenCache = new Map<string, { pending: Promise<string | undefined>; expires: number }>()
 
 export function resetProxyTokenCache() {
   tokenCache.clear()
@@ -16,12 +17,16 @@ export function fetchProxyToken(
   fetcher: typeof fetch = fetch,
 ): Promise<string | undefined> {
   const cached = tokenCache.get(url)
-  if (cached) {
-    return cached
+  if (cached && Date.now() < cached.expires) {
+    return cached.pending
   }
 
-  const pending = loadProxyToken(url, fetcher)
-  tokenCache.set(url, pending)
+  const pending = loadProxyToken(url, fetcher).catch(() => {
+    // A reset or refresh may already have installed a newer request.
+    if (tokenCache.get(url)?.pending === pending) tokenCache.delete(url)
+    return undefined
+  })
+  tokenCache.set(url, { pending, expires: Date.now() + TOKEN_TTL_MS })
   return pending
 }
 
@@ -29,38 +34,20 @@ async function loadProxyToken(
   url: string,
   fetcher: typeof fetch,
 ): Promise<string | undefined> {
-  try {
-    const timeoutSignal = createTimeoutSignal(5000)
-    const response = await fetcher(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      credentials: 'same-origin',
-      cache: 'no-store',
-      ...(timeoutSignal ? { signal: timeoutSignal } : {}),
-    })
+  const response = await fetcher(url, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    credentials: 'same-origin',
+    cache: 'no-store',
+    signal: AbortSignal.timeout?.(5000),
+  })
 
-    if (!response.ok) {
-      return undefined
-    }
-
-    const body: unknown = await response.json()
-    if (isRecord(body) && typeof body.token === 'string' && body.token) {
-      return body.token
-    }
-    return undefined
-  } catch {
-    // Do not cache transient failures: a later request may succeed once the
-    // server is reachable, while a genuine 404 (no token configured) is cached.
-    tokenCache.delete(url)
-    return undefined
-  }
-}
-
-function createTimeoutSignal(timeoutMs: number): AbortSignal | undefined {
-  const timeout = (
-    AbortSignal as unknown as { timeout?: (milliseconds: number) => AbortSignal }
-  ).timeout
-  return typeof timeout === 'function' ? timeout(timeoutMs) : undefined
+  // Only 404 explicitly indicates an installation without a token.
+  if (response.status === 404) return undefined
+  if (!response.ok) throw new Error()
+  const body: unknown = await response.json()
+  if (isRecord(body) && typeof body.token === 'string' && body.token.trim()) return body.token
+  throw new Error()
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

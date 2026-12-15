@@ -1,42 +1,39 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import { cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useConfigTargetScroll } from './useConfigTargetScroll'
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
   document.body.innerHTML = ''
 })
 
 describe('useConfigTargetScroll', () => {
-  it('keeps a requested destination until the lazy configuration panel mounts', async () => {
-    const scrollIntoView = vi.fn()
-    const { result, rerender } = renderHook(({ open }) => useConfigTargetScroll(open, () => undefined), {
-      initialProps: { open: false },
-    })
-
-    act(() => result.current('model'))
-    rerender({ open: true })
-    await act(async () => {
-      document.body.insertAdjacentHTML('beforeend', '<section id="config-model"><details></details></section>')
-      const target = document.getElementById('config-model') as HTMLElement
-      target.scrollIntoView = scrollIntoView
-      await Promise.resolve()
-    })
-
-    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', behavior: 'smooth' }))
-    expect((document.querySelector('#config-model details') as HTMLDetailsElement).open).toBe(true)
+  it('expands the target when the lazy drawer mounts and leaves the next visit alone', () => {
+    document.body.innerHTML = '<section id="config-model"><details></details></section>'
+    const section = document.getElementById('config-model')!
+    const scroll = vi.fn()
+    section.scrollIntoView = scroll
+    const details = section.querySelector('details')!
+    const { rerender, unmount } = renderHook(() => useConfigTargetScroll('model'))
+    expect(details.open).toBe(true)
+    expect(scroll).toHaveBeenCalledWith({ block: 'nearest', behavior: 'smooth' })
+    details.open = false
+    rerender()
+    unmount()
+    renderHook(() => useConfigTargetScroll(null))
+    expect(details.open).toBe(false)
+    expect(scroll).toHaveBeenCalledOnce()
   })
 
-  it('scrolls immediately when the selected section already exists', () => {
-    const scrollIntoView = vi.fn()
-    document.body.insertAdjacentHTML('beforeend', '<section id="config-options"></section>')
-    document.getElementById('config-options')!.scrollIntoView = scrollIntoView
-    const { result, rerender } = renderHook(({ open }) => useConfigTargetScroll(open, () => undefined), {
-      initialProps: { open: false },
-    })
-    act(() => result.current('options'))
-    rerender({ open: true })
-    expect(scrollIntoView).toHaveBeenCalledOnce()
+  it('respects reduced motion and can open a details target itself', () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)' }))
+    document.body.innerHTML = '<details id="config-options"></details>'
+    const details = document.querySelector('details')!
+    details.scrollIntoView = vi.fn()
+    renderHook(() => useConfigTargetScroll('options'))
+    expect(details.open).toBe(true)
+    expect(details.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', behavior: 'instant' })
   })
 })

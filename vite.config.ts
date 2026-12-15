@@ -7,23 +7,6 @@ const packageJson = JSON.parse(
   readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
 ) as { version?: string }
 
-/**
- * Vendor groups, kept deliberately coarse.
- *
- * The entry chunk used to carry React, the icon set and the app code together,
- * which left it a few hundred bytes under Vite's 500 kB warning and made every
- * new screen a threat to the build. Splitting the framework out gives the app
- * code room to grow without turning the budget into a tripwire.
- *
- * The markdown stack is deliberately *not* listed. Pulling it into a manual
- * chunk makes Vite preload it from `index.html`, which would undo the lazy
- * `MarkdownContent` import; left alone it stays inside that dynamic chunk.
- */
-const vendorChunks: ReadonlyArray<readonly [RegExp, string]> = [
-  [/node_modules\/(react|react-dom|scheduler)\//, 'react'],
-  [/node_modules\/@yume-chan\//, 'adb'],
-]
-
 // Use the same short property names in the main stylesheet and lazy panels.
 // Only tokens declared by theme.css are private. Runtime properties such as
 // --phone-aspect and --workspace-split keep their public names.
@@ -62,18 +45,16 @@ export default defineConfig(({ command }) => ({
   build: {
     // Provider icons can be cached independently of the application code.
     assetsInlineLimit: file => file.endsWith('.svg') ? false : undefined,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          if (!id.includes('node_modules')) {
-            return undefined
-          }
-          for (const [pattern, name] of vendorChunks) {
-            if (pattern.test(id)) {
-              return name
-            }
-          }
-          return undefined
+        codeSplitting: {
+          groups: [
+            { name: 'react', test: /node_modules\/(react|react-dom|scheduler)\// },
+            { name: 'adb', test: /node_modules\/@yume-chan\// },
+            // Coalesce tiny shared imports already needed at startup. Excluding
+            // dynamic-only modules keeps device, markdown and tool code lazy.
+            { name: 'common', tags: ['$initial'], minShareCount: 2 },
+          ],
         },
       },
     },

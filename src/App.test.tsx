@@ -158,7 +158,7 @@ async function settleAsyncWork() {
   }
 }
 
-function expandConfigurationPanel() {
+async function expandConfigurationPanel() {
   if (document.querySelector('.config-panel')) {
     return
   }
@@ -166,6 +166,7 @@ function expandConfigurationPanel() {
     name: /open configuration|打开配置/i,
   })
   fireEvent.click(openButton)
+  await waitFor(() => expect(document.querySelector('.config-panel')).toBeTruthy())
 }
 
 async function openInspectDrawer() {
@@ -186,8 +187,8 @@ function expectScreenshotSource(
   expect(src === expectedDataUrl || src.startsWith('blob:')).toBe(true)
 }
 
-function connectDeviceFromPanel(buttonName: RegExp = /^connect$/i) {
-  expandConfigurationPanel()
+async function connectDeviceFromPanel(buttonName: RegExp = /^connect$/i) {
+  await expandConfigurationPanel()
   const configPanel = document.querySelector('.config-panel') as HTMLElement
   fireEvent.click(within(configPanel).getByRole('button', { name: buttonName }))
 }
@@ -199,7 +200,7 @@ async function waitForConnectedDeviceName(name = 'Pixel') {
 }
 
 async function openInstalledAppsDialog() {
-  expandConfigurationPanel()
+  await expandConfigurationPanel()
   const configPanel = document.querySelector('.config-panel') as HTMLElement
   fireEvent.click(within(configPanel).getByRole('button', { name: /installed apps/i }))
   return screen.findByRole('dialog', { name: /installed apps/i })
@@ -616,32 +617,31 @@ describe('App', () => {
     expect(within(globalLog).queryByRole('button', { name: /export this run/i })).toBeNull()
   })
 
-  it('only prefers the UI tree after opting in and restores the choice on reload', () => {
-    const openPreference = () => {
-      expandConfigurationPanel()
+  it('only prefers the UI tree after opting in and restores the choice on reload', async () => {
+    const openPreference = async () => {
+      await expandConfigurationPanel()
       fireEvent.click(screen.getByText('Model settings'))
       return screen.getByRole('checkbox', { name: /prefer the android ui tree/i }) as HTMLInputElement
     }
     const first = render(<App />)
-    const preference = openPreference()
+    const preference = await openPreference()
     expect(preference.checked).toBe(false)
     fireEvent.click(preference)
     first.unmount()
     const second = render(<App />)
-    const restored = openPreference()
+    const restored = await openPreference()
     expect(restored.checked).toBe(true)
     fireEvent.click(restored)
     second.unmount()
     render(<App />)
-    expect(openPreference().checked).toBe(false)
+    expect((await openPreference()).checked).toBe(false)
   })
 
-  it('renders advanced optimization controls', () => {
+  it('renders advanced optimization controls', async () => {
     render(<App />)
-    expandConfigurationPanel()
+    await expandConfigurationPanel()
 
     const configPanel = document.querySelector('.config-panel') as HTMLElement
-    expandConfigurationPanel()
     fireEvent.click(screen.getByText('Model settings'))
 
     expect(screen.getByLabelText(/thinking depth/i)).toBeTruthy()
@@ -652,10 +652,10 @@ describe('App', () => {
     expect(screen.queryByRole('dialog', { name: /toolbox/i })).toBeNull()
   })
 
-  it('persists the configured model thinking depth', () => {
+  it('persists the configured model thinking depth', async () => {
     render(<App />)
 
-    expandConfigurationPanel()
+    await expandConfigurationPanel()
     fireEvent.click(screen.getByText('Model settings'))
     fireEvent.change(screen.getByLabelText(/thinking depth/i), {
       target: { value: 'high' },
@@ -667,9 +667,9 @@ describe('App', () => {
     )
   })
 
-  it('keeps model and device connection controls in the configuration drawer', () => {
+  it('keeps model and device connection controls in the configuration drawer', async () => {
     render(<App />)
-    expandConfigurationPanel()
+    await expandConfigurationPanel()
 
     const configPanel = document.querySelector('.config-panel')
     expect(configPanel).toBeTruthy()
@@ -693,9 +693,9 @@ describe('App', () => {
     expect(screen.queryByRole('dialog', { name: /toolbox/i })).toBeNull()
   })
 
-  it('keeps the status overview out of the configuration drawer', () => {
+  it('keeps the status overview out of the configuration drawer', async () => {
     render(<App />)
-    expandConfigurationPanel()
+    await expandConfigurationPanel()
 
     const configPanel = document.querySelector('.config-panel') as HTMLElement
 
@@ -706,7 +706,7 @@ describe('App', () => {
     expect(within(configPanel).queryByText('Device status')).toBeNull()
   })
 
-  it('keeps configuration out of the main workspace until opened from the command bar', () => {
+  it('keeps configuration out of the main workspace until opened from the command bar', async () => {
     render(<App />)
 
     expect(document.querySelector('.config-panel')).toBeNull()
@@ -714,7 +714,7 @@ describe('App', () => {
     expect(screen.getByRole('button', { name: /open configuration|打开配置/i })).toBeTruthy()
     expect(screen.getByRole('button', { name: /open inspect|打开检查/i })).toBeTruthy()
 
-    expandConfigurationPanel()
+    await expandConfigurationPanel()
     expect(document.querySelector('.config-panel')).toBeTruthy()
     expect(screen.getByText('Model settings')).toBeTruthy()
   })
@@ -875,20 +875,20 @@ describe('App', () => {
     })
   })
 
-  it('does not expose the removed AutoGLM native prompt mode', () => {
+  it('does not expose the removed AutoGLM native prompt mode', async () => {
     render(<App />)
 
-    expandConfigurationPanel()
+    await expandConfigurationPanel()
     fireEvent.click(screen.getByText('Model settings'))
 
     expect(screen.queryByLabelText(/prompt mode/i)).toBeNull()
     expect(screen.queryByText(/autoglm native/i)).toBeNull()
   })
 
-  it('offers pixel and normalized JSON action protocols in model settings', () => {
+  it('offers pixel and normalized JSON action protocols in model settings', async () => {
     render(<App />)
 
-    expandConfigurationPanel()
+    await expandConfigurationPanel()
     fireEvent.click(screen.getByText('Model settings'))
 
     const protocolSelect = screen.getByLabelText(/action protocol/i)
@@ -900,9 +900,9 @@ describe('App', () => {
     ).toBeTruthy()
   })
 
-  it('labels sensitive action confirmation by its full action scope', () => {
+  it('labels sensitive action confirmation by its full action scope', async () => {
     render(<App />)
-    expandConfigurationPanel()
+    await expandConfigurationPanel()
 
     const configPanel = document.querySelector('.config-panel') as HTMLElement
     expect(within(configPanel).getByLabelText(/confirm sensitive actions/i)).toBeTruthy()
@@ -911,9 +911,9 @@ describe('App', () => {
     expect(screen.queryByRole('dialog', { name: /toolbox/i })).toBeNull()
   })
 
-  it('collapses model settings behind the current model name', () => {
+  it('collapses model settings behind the current model name', async () => {
     render(<App />)
-    expandConfigurationPanel()
+    await expandConfigurationPanel()
 
     const configPanel = document.querySelector('.config-panel') as HTMLElement
     const modelSection = within(configPanel).getByRole('region', { name: /^model$/i })
@@ -926,10 +926,10 @@ describe('App', () => {
     expect(details?.hasAttribute('open')).toBe(false)
   })
 
-  it('toggles API key visibility in model settings', () => {
+  it('toggles API key visibility in model settings', async () => {
     render(<App />)
 
-    expandConfigurationPanel()
+    await expandConfigurationPanel()
     fireEvent.click(screen.getByText('Model settings'))
     const apiKeyInput = screen.getByLabelText(/^api key$/i) as HTMLInputElement
 
@@ -944,10 +944,10 @@ describe('App', () => {
     expect(apiKeyInput.type).toBe('password')
   })
 
-  it('names visible form controls to keep browser diagnostics quiet', () => {
+  it('names visible form controls to keep browser diagnostics quiet', async () => {
     render(<App />)
 
-    expandConfigurationPanel()
+    await expandConfigurationPanel()
     fireEvent.click(screen.getByText('Model settings'))
 
     const fields = Array.from(document.querySelectorAll('input, select, textarea'))
@@ -959,9 +959,9 @@ describe('App', () => {
     expect(screen.getByLabelText(/^api key$/i).getAttribute('autocomplete')).toBe('off')
   })
 
-  it('keeps device tools directly available in the homepage configuration panel', () => {
+  it('keeps device tools directly available in the homepage configuration panel', async () => {
     render(<App />)
-    expandConfigurationPanel()
+    await expandConfigurationPanel()
 
     const configPanel = document.querySelector('.config-panel')
     expect(configPanel).toBeTruthy()
@@ -1044,9 +1044,9 @@ describe('App', () => {
     )
   })
 
-  it('renders homepage device tools as compact action cards', () => {
+  it('renders homepage device tools as compact action cards', async () => {
     render(<App />)
-    expandConfigurationPanel()
+    await expandConfigurationPanel()
 
     const configPanel = document.querySelector('.config-panel') as HTMLElement
 
@@ -1376,7 +1376,7 @@ describe('App', () => {
     expect(screen.getByText(/does not support WebUSB|不支持 WebUSB/i)).toBeTruthy()
     expect(screen.queryByRole('button', { name: /connect phone|连接手机/i })).toBeNull()
 
-    expandConfigurationPanel()
+    await expandConfigurationPanel()
     const config = await screen.findByRole('dialog', { name: /device & model/i })
     expect(within(config).getByRole('button', { name: /^connect$|^连接$/i })).toHaveProperty('disabled', true)
   })
@@ -1392,7 +1392,7 @@ describe('App', () => {
     expect((within(settingsDialog).getByLabelText(/max steps/i) as HTMLInputElement).value).toBe('150')
     expect(within(settingsDialog).queryByLabelText(/memory/i)).toBeNull()
     expect(within(settingsDialog).queryByLabelText(/dim screen during auto control/i)).toBeNull()
-    expandConfigurationPanel()
+    await expandConfigurationPanel()
     const configPanel = document.querySelector('.config-panel') as HTMLElement
     const screenBlackoutToggle = within(configPanel).getByLabelText(
       /dim screen during auto control/i,
@@ -2128,7 +2128,7 @@ describe('App', () => {
   it('runs device doctor checks from the homepage tools section', async () => {
     render(<App />)
 
-    expandConfigurationPanel()
+    await expandConfigurationPanel()
     fireEvent.click(screen.getByText('Model settings'))
     fireEvent.change(screen.getByLabelText(/^api key$/i), {
       target: { value: 'secret' },
@@ -2167,7 +2167,7 @@ describe('App', () => {
     await connectDeviceFromPanel()
     await waitForConnectedDeviceName()
 
-    expandConfigurationPanel()
+    await expandConfigurationPanel()
     const configPanel = document.querySelector('.config-panel') as HTMLElement
     fireEvent.click(within(configPanel).getByRole('button', { name: /enable adb text input/i }))
 

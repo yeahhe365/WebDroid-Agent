@@ -40,5 +40,11 @@ jobs:
       - name: Test
         run: npm test
 
-      - name: Build
+      - name: Build static site
         run: npm run build
+
+      - name: Build Node and NAS release
+        run: npm run build:proxy
+
+      - name: Verify the built client and Node proxy together
+        run: npm run verify:proxy

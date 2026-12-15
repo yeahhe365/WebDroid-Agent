@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { APP_COPY } from '../lib/appCopy'
 import { ModelPanel } from './ModelPanel'
 
+vi.mock('../lib/openAiRuntimeConfig', () => ({ OPENAI_PROXY_URL: '/api/openai/chat/completions' }))
+
 type ModelPanelProps = Parameters<typeof ModelPanel>[0]
 
 function createModelPanelProps(overrides: Partial<ModelPanelProps> = {}): ModelPanelProps {
@@ -28,6 +30,15 @@ function createModelPanelProps(overrides: Partial<ModelPanelProps> = {}): ModelP
 describe('ModelPanel', () => {
   afterEach(() => {
     cleanup()
+  })
+
+  it('shows the configured transport even when settings are collapsed and keeps Gemini direct', () => {
+    const props = createModelPanelProps()
+    const { rerender } = render(<ModelPanel {...props} />)
+    expect(screen.getByText('Via proxy').closest('summary')).toBeTruthy()
+    rerender(<ModelPanel {...props} modelConfig={{ ...props.modelConfig, provider: 'gemini' }} />)
+    expect(screen.getByText('Direct').closest('summary')).toBeTruthy()
+    expect(screen.queryByText('Via proxy')).toBeNull()
   })
 
   it('cancels stale tests and ignores late results when changing models', async () => {

@@ -8,6 +8,7 @@ import { getThreadRun, type ThreadRunDetail } from '../lib/taskRuns'
 import { useAppLocale } from './AppContext'
 import { RunEvidence } from './RunEvidence'
 import { ScreenshotLightbox } from './ScreenshotLightbox'
+import '../styles/run-log.css'
 
 export type { LogEntry } from '../lib/runLogEntries'
 

@@ -1,6 +1,8 @@
 import { X } from 'lucide-react'
 import { useRef } from 'react'
+import { useConfigTargetScroll } from '../hooks/useConfigTargetScroll'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
+import { useOverlayLayer } from '../hooks/useOverlayLayer'
 import { useAppCopy } from './AppContext'
 import { IconButton } from './primitives'
 import type { ActionProtocol } from '../lib/actionProtocol'
@@ -16,6 +18,8 @@ import type {
   DeviceControlState,
 } from '../lib/deviceControlTypes'
 import { ModelPanel } from './ModelPanel'
+import '../styles/installed-apps.css'
+import '../styles/device-doctor.css'
 import '../styles/config-panel.css'
 import '../styles/model-panel.css'
 import '../styles/device-panel.css'
@@ -25,7 +29,7 @@ export type ConfigSidebarProps = {
   deviceActions: DeviceControlActions
   deviceOptions: DeviceControlOptions
   deviceState: DeviceControlState
-  isOpen: boolean
+  target: ConfigTarget | null
   memoryEnabled: boolean
   modelConfig: ModelConfig
   actionProtocol: ActionProtocol
@@ -36,10 +40,9 @@ export type ConfigSidebarProps = {
   ) => void
   onMemoryEnabledChange: (value: boolean) => void
   onScreenBlackoutDuringAutoControlChange: (value: boolean) => void
-  onSelectTarget: (target: ConfigTarget) => void
   onStreamResponsesChange: (value: boolean) => void
   onTestConnection?: (signal?: AbortSignal) => Promise<ModelConnectionTestResult>
-  onToggleOpen: () => void
+  onClose: () => void
   screenBlackoutDuringAutoControl: boolean
   streamResponses: boolean
 }
@@ -48,7 +51,7 @@ export function ConfigSidebar({
   deviceActions,
   deviceOptions,
   deviceState,
-  isOpen,
+  target,
   memoryEnabled,
   modelConfig,
   actionProtocol,
@@ -56,27 +59,24 @@ export function ConfigSidebar({
   onModelConfigChange,
   onMemoryEnabledChange,
   onScreenBlackoutDuringAutoControlChange,
-  onSelectTarget: _onSelectTarget,
   onStreamResponsesChange,
   onTestConnection,
-  onToggleOpen,
+  onClose,
   screenBlackoutDuringAutoControl,
   streamResponses,
 }: ConfigSidebarProps) {
   const copy = useAppCopy()
   const panelRef = useRef<HTMLElement | null>(null)
   const closeButtonRef = useRef<HTMLButtonElement | null>(null)
-  void _onSelectTarget
 
+  useOverlayLayer(true, onClose)
   useDialogFocusTrap({
-    active: isOpen,
+    active: true,
     containerRef: panelRef,
     initialFocusRef: closeButtonRef,
   })
 
-  if (!isOpen) {
-    return null
-  }
+  useConfigTargetScroll(target)
 
   return (
     <div className="config-drawer-root">
@@ -84,7 +84,7 @@ export function ConfigSidebar({
         type="button"
         className="config-drawer-backdrop"
         aria-hidden="true"
-        onClick={onToggleOpen}
+        onClick={onClose}
         tabIndex={-1}
       />
       <aside
@@ -100,7 +100,7 @@ export function ConfigSidebar({
             size="md"
             aria-label={copy.closeConfigurationPanel}
             title={copy.closeConfigurationPanel}
-            onClick={onToggleOpen}
+            onClick={onClose}
             className="config-sidebar-toggle"
             ref={closeButtonRef}
           >

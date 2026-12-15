@@ -5,6 +5,7 @@ import type { AppCopy } from '../lib/appCopy'
 import { isActionProtocol, type ActionProtocol } from '../lib/actionProtocol'
 import { isValidBaseUrl } from '../lib/baseUrlValidation'
 import type { ModelConnectionTestResult } from '../lib/modelConnectionTest'
+import { OPENAI_PROXY_URL } from '../lib/openAiRuntimeConfig'
 import {
   DEFAULT_QWEN_THINKING_BUDGET,
   MAX_QWEN_THINKING_BUDGET,
@@ -184,7 +185,10 @@ export function ModelPanel({
           </p>
         )}
         <details className="model-details">
-          <summary>{copy.modelSettings}</summary>
+          <summary>
+            {copy.modelSettings}
+            <small>{OPENAI_PROXY_URL && !isGeminiPreset ? copy.modelViaProxy : copy.modelDirect}</small>
+          </summary>
           <form className="model-settings-form" onSubmit={(event) => event.preventDefault()}>
             <label htmlFor={providerInputId}>
               {copy.provider}
