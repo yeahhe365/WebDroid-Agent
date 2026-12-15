@@ -140,17 +140,15 @@ export function mapActionCoordinates(
 
 function mapPoint(x: number, y: number, fromScreen: ScreenSize, toScreen: ScreenSize) {
   return {
-    x: clampCoordinate(
-      Math.round((x / fromScreen.width) * (toScreen.width - 1)),
-      toScreen.width,
-    ),
-    y: clampCoordinate(
-      Math.round((y / fromScreen.height) * (toScreen.height - 1)),
-      toScreen.height,
-    ),
+    x: mapAxis(x, fromScreen.width, toScreen.width),
+    y: mapAxis(y, fromScreen.height, toScreen.height),
   }
 }
 
-function clampCoordinate(value: number, axisSize: number) {
-  return Math.min(Math.max(0, axisSize - 1), Math.max(0, value))
+// Scale by the ratio of image sizes, just like the preview. Pin the last
+// source pixel to the edge even when that pixel spans several device pixels.
+function mapAxis(value: number, from: number, to: number) {
+  if (value <= 0 || from <= 1 || to <= 1) return 0
+  if (value >= from - 1) return to - 1
+  return Math.min(to - 1, Math.round(value * to / from))
 }

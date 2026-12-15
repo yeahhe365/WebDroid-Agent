@@ -18,8 +18,12 @@ export class LazyWebAdbDeviceBackend implements DeviceBackend {
   #preferAdbKeyboard = false
   #timingConfig: DeviceTimingConfig | null = null
 
-  async connect(): Promise<DeviceInfo> {
-    return this.#loadBackend().then((backend) => backend.connect())
+  get disconnected() {
+    return this.#backend?.disconnected
+  }
+
+  async connect(excludedSerials?: ReadonlySet<string>): Promise<DeviceInfo> {
+    return this.#loadBackend().then((backend) => backend.connect(excludedSerials))
   }
 
   async disconnect(): Promise<void> {

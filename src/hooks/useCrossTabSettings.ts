@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import {
   readSettingsFromStorageEvent,
   type AppSettings,
@@ -17,20 +17,36 @@ import {
  */
 export function useCrossTabSettings(
   current: AppSettings,
-  apply: (next: AppSettings) => void,
+  apply?: (next: AppSettings) => void,
 ): void {
   const currentRef = useRef(current)
   const applyRef = useRef(apply)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     currentRef.current = current
     applyRef.current = apply
   })
 
   useEffect(() => {
     function handleStorage(event: StorageEvent) {
+      if (!applyRef.current) return
+      // Storage events queue up while a tab is busy. Applying a superseded
+      // snapshot would save it over the newer change and echo it to every tab.
+      if (event.storageArea && event.key) {
+        try {
+          if (
+            event.storageArea !== globalThis.localStorage ||
+            event.storageArea.getItem(event.key) !== event.newValue
+          ) {
+            return
+          }
+        } catch {
+          return
+        }
+      }
       const next = readSettingsFromStorageEvent(event, currentRef.current)
       if (next) {
+        currentRef.current = next
         applyRef.current(next)
       }
     }

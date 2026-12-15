@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { APP_COPY } from '../lib/appCopy'
 import { ModelPanel } from './ModelPanel'
@@ -28,6 +28,44 @@ function createModelPanelProps(overrides: Partial<ModelPanelProps> = {}): ModelP
 describe('ModelPanel', () => {
   afterEach(() => {
     cleanup()
+  })
+
+  it('cancels stale tests and ignores late results when changing models', async () => {
+    let finishFirst!: (result: { ok: boolean; message: string }) => void
+    const onTestConnection = vi.fn<NonNullable<ModelPanelProps['onTestConnection']>>()
+      .mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve }))
+      .mockResolvedValueOnce({ ok: true, message: 'second-model' })
+    const props = createModelPanelProps({ onTestConnection })
+    const { rerender } = render(<ModelPanel {...props} />)
+    fireEvent.click(screen.getByText('Model settings'))
+    fireEvent.click(screen.getByText(props.copy.modelTestConnection))
+    expect(screen.getByText(props.copy.modelTestTesting).hasAttribute('disabled')).toBe(true)
+
+    rerender(<ModelPanel {...props} modelConfig={{ ...props.modelConfig, model: 'second-model' }} />)
+    expect(onTestConnection.mock.calls[0][0]?.aborted).toBe(true)
+    fireEvent.click(screen.getByText(props.copy.modelTestConnection))
+    const success = await screen.findByText('Connected: second-model')
+
+    await act(async () => finishFirst({ ok: false, message: 'old failure' }))
+    expect(success.textContent).toBe('Connected: second-model')
+    rerender(<ModelPanel {...props} />)
+    expect(screen.getByRole('status').textContent).toBe('')
+  })
+
+  it('allows a retry after the connection handler throws and cancels it on close', async () => {
+    const onTestConnection = vi.fn<NonNullable<ModelPanelProps['onTestConnection']>>()
+      .mockRejectedValueOnce(new Error('Service unavailable'))
+      .mockImplementationOnce(() => new Promise(() => {}))
+    const props = createModelPanelProps({ onTestConnection })
+    const { unmount } = render(<ModelPanel {...props} />)
+    fireEvent.click(screen.getByText('Model settings'))
+    fireEvent.click(screen.getByText(props.copy.modelTestConnection))
+    expect(await screen.findByText('Connection failed: Service unavailable')).toBeTruthy()
+
+    fireEvent.click(screen.getByText(props.copy.modelTestConnection))
+    expect(onTestConnection.mock.calls[1][0]?.aborted).toBe(false)
+    unmount()
+    expect(onTestConnection.mock.calls[1][0]?.aborted).toBe(true)
   })
 
   it('does not claim Ready for a Base URL that cannot be used', () => {

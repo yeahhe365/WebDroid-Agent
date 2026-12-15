@@ -83,9 +83,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   languageMode: 'system',
 }
 
-function readStoredValue(storage: SettingsStorage, key: string): string | null {
+function readStoredValue(storage: SettingsStorage | undefined, key: string): string | null {
   try {
-    return storage.getItem(key)
+    return (storage ?? globalThis.localStorage).getItem(key)
   } catch {
     // Storage access can throw (Safari private mode, storage disabled, quota
     // errors). Treat it as "no stored value" so the app still boots.
@@ -93,7 +93,7 @@ function readStoredValue(storage: SettingsStorage, key: string): string | null {
   }
 }
 
-export function loadSettings(storage: SettingsStorage = localStorage): AppSettings {
+export function loadSettings(storage?: SettingsStorage): AppSettings {
   const raw =
     readStoredValue(storage, SETTINGS_KEY) ??
     readStoredValue(storage, LEGACY_PROJECT_SETTINGS_KEY) ??
@@ -109,20 +109,75 @@ export function loadSettings(storage: SettingsStorage = localStorage): AppSettin
   return loadLegacySettings(storage)
 }
 
-/** Returns false when the browser refused the write (quota / disabled storage). */
-export function saveSettings(
-  settings: AppSettings,
-  storage: SettingsStorage = localStorage,
-): boolean {
-  try {
-    storage.setItem(SETTINGS_KEY, JSON.stringify(normalizeSettings(settings)))
-    return true
-  } catch {
-    return false
+// A write can land before its storage event reaches this tab. Keep changes from
+// both snapshots, preferring the latest edit when both changed the same field.
+export function mergeConcurrentSettings(
+  previous: AppSettings,
+  latest: AppSettings,
+  other: AppSettings,
+): AppSettings {
+  const merged = { ...latest }
+  function keepOtherIfUnchanged<Key extends keyof AppSettings>(key: Key) {
+    if (key === 'modelConfig') return
+    if (JSON.stringify(previous[key]) === JSON.stringify(latest[key])) {
+      merged[key] = other[key]
+    }
   }
+  SETTINGS_KEYS.forEach(keepOtherIfUnchanged)
+  // Screen capture is a device preference. The model and its endpoint-specific
+  // options stay together even when a different tab toggled this preference.
+  const { preferScreenTree: previousTree, ...previousModel } = previous.modelConfig
+  const { preferScreenTree: latestTree, ...latestModel } = latest.modelConfig
+  const model = JSON.stringify(previousModel) === JSON.stringify(latestModel)
+    ? other.modelConfig
+    : latestModel
+  merged.modelConfig = {
+    ...model,
+    preferScreenTree: previousTree === latestTree ? other.modelConfig.preferScreenTree : latestTree,
+  }
+  return normalizeSettings(merged)
 }
 
-function loadLegacySettings(storage: SettingsStorage): AppSettings {
+/** Returns false when existing settings cannot be read or the write is refused. */
+export function saveSettings(
+  settings: AppSettings,
+  storage?: SettingsStorage,
+  previous?: AppSettings,
+  onMerged?: (next: AppSettings) => void,
+): boolean {
+  let target: SettingsStorage
+  let stored: string | null
+  try {
+    target = storage ?? globalThis.localStorage
+    stored = target.getItem(SETTINGS_KEY)
+  } catch {
+    // Only a successful read returning null means it is safe to create a new record.
+    return false
+  }
+  const local = normalizeSettings(settings)
+  const localValue = JSON.stringify(local)
+  if (stored === localValue) return true
+
+  let next = local
+  if (previous && onMerged && stored && stored !== JSON.stringify(previous)) {
+    const remote = readSettingsFromStorageEvent({ key: SETTINGS_KEY, newValue: stored }, local)
+    if (remote) next = mergeConcurrentSettings(previous, local, remote)
+  }
+  const serialized = next === local ? localValue : JSON.stringify(next)
+  if (stored !== serialized) {
+    try {
+      target.setItem(SETTINGS_KEY, serialized)
+    } catch {
+      return false
+    }
+  }
+  if (serialized !== localValue) {
+    onMerged?.(next)
+  }
+  return true
+}
+
+function loadLegacySettings(storage?: SettingsStorage): AppSettings {
   return normalizeSettings({
     ...DEFAULT_SETTINGS,
     modelConfig: {
@@ -135,46 +190,49 @@ function loadLegacySettings(storage: SettingsStorage): AppSettings {
 
 export type SettingsExportEnvelope = ExportEnvelope<AppSettings>
 
-/**
- * Keys that only an exported settings file (or a hand-written equivalent) carries.
- * Used to tell "this is not a settings file" apart from "this settings file omits
- * a field", because normalizeSettings fills every gap from DEFAULT_SETTINGS and
- * would otherwise silently reset the whole app when the wrong file is picked.
- */
-const SETTINGS_SIGNATURE_KEYS = [
-  'actionProtocol',
-  'modelConfig',
-  'maxSteps',
-  'themeMode',
-  'languageMode',
-  'safetyStrictness',
-  'disabledActionTools',
-  'confirmSensitiveActions',
-  'unrestrictedMode',
-  'memoryEnabled',
-  'streamResponses',
-  'actionSettleMs',
-] as const
+const SETTINGS_KEYS = Object.keys(DEFAULT_SETTINGS) as (keyof AppSettings)[]
 
 function looksLikeSettingsRecord(value: Record<string, unknown>): boolean {
-  return SETTINGS_SIGNATURE_KEYS.some((key) => key in value)
+  const keys = SETTINGS_KEYS.filter((key) => Object.hasOwn(value, key))
+  if (keys.length === 0) return false
+  return keys.every((key) => {
+    const field = value[key]
+    if (key === 'modelConfig') {
+      if (!isRecord(field)) return false
+      const modelKeys = Object.keys(DEFAULT_SETTINGS.modelConfig)
+      const hasTreePreference = Object.hasOwn(field, 'preferScreenTree')
+      if (hasTreePreference && typeof field.preferScreenTree !== 'boolean') return false
+      return (hasTreePreference || modelKeys.some((name) => Object.hasOwn(field, name))) &&
+        modelKeys.every((name) => !Object.hasOwn(field, name) || typeof field[name] === 'string')
+    }
+    if (key === 'disabledActionTools') return Array.isArray(field)
+    if (key === 'themeMode') return readThemeMode(field, 'system') === field
+    if (key === 'languageMode') return readLanguageMode(field, 'system') === field
+    if (key === 'actionProtocol') return isActionProtocol(field)
+    if (key === 'safetyStrictness') return isSafetyStrictness(field)
+    return typeof field === typeof DEFAULT_SETTINGS[key]
+  })
 }
 
-/**
- * Parses an imported settings file. Returns null when the payload is not a
- * settings file at all, so the caller can report an invalid file instead of
- * applying a full set of defaults over the user's current configuration.
- */
-export function parseSettingsFile(value: unknown): AppSettings | null {
-  if (!isRecord(value)) {
+/** Partial imports retain the current preferences. A complete model snapshot
+ * replaces the old provider and any provider-specific optional fields. */
+export function parseSettingsFile(
+  value: unknown,
+  current: AppSettings = DEFAULT_SETTINGS,
+): AppSettings | null {
+  if (!isRecord(value) || (value.type !== undefined && value.type !== SETTINGS_KEY)) {
     return null
   }
-
-  if (value.type === 'webdroid-agent-settings') {
-    return isRecord(value.data) ? normalizeSettings(value.data) : null
+  const data = value.type === SETTINGS_KEY ? value.data : value
+  if (!isRecord(data) || !looksLikeSettingsRecord(data)) {
+    return null
   }
-
-  return looksLikeSettingsRecord(value) ? normalizeSettings(value) : null
+  const model = data.modelConfig
+  const modelConfig =
+    isRecord(model) && !('baseUrl' in model && 'model' in model)
+      ? { ...current.modelConfig, apiKey: '', ...model }
+      : model ?? current.modelConfig
+  return normalizeSettings({ ...current, ...data, modelConfig })
 }
 
 /**
@@ -188,7 +246,7 @@ export function parseSettingsFile(value: unknown): AppSettings | null {
  *
  * It goes through mergeImportedSettings, so it can only tighten security: a write
  * from another tab can never switch on unrestricted mode, turn off sensitive-action
- * confirmation, relax strictness, or blank the API key held here.
+ * confirmation, or relax strictness. Explicit key removals must synchronize too.
  */
 export function readSettingsFromStorageEvent(
   event: { key: string | null; newValue: string | null },
@@ -204,29 +262,25 @@ export function readSettingsFromStorageEvent(
   } catch {
     return null
   }
-  if (!isRecord(parsed) || !looksLikeSettingsRecord(parsed)) {
-    return null
+  const imported = parseSettingsFile(parsed, current)
+  if (!imported) return null
+  const merged = mergeImportedSettings(current, imported)
+  // Exports omit credentials. In local storage an empty key means the user
+  // actually removed it, and writing the old key back would undo that removal.
+  if (isRecord(parsed) && isRecord(parsed.modelConfig) && parsed.modelConfig.apiKey === '') {
+    merged.modelConfig.apiKey = ''
   }
-
-  return mergeImportedSettings(current, normalizeSettings(parsed))
+  return merged
 }
 
 export function parseSettingsImport(value: unknown): AppSettings {
-  if (!isRecord(value)) {
-    return DEFAULT_SETTINGS
-  }
-
-  if (value.type === 'webdroid-agent-settings' && isRecord(value.data)) {
-    return normalizeSettings(value.data)
-  }
-
-  return normalizeSettings(value)
+  return parseSettingsFile(value) ?? DEFAULT_SETTINGS
 }
 
 /**
  * Settings written to disk must never carry credentials: the API key is
- * stripped from the exported payload. Importing such a file keeps whatever key
- * is configured locally (see `mergeImportedSettings`).
+ * stripped from the exported payload. Imports may reuse a local key only for
+ * the same endpoint (see `mergeImportedSettings`).
  */
 export function createSettingsExportData(settings: AppSettings): AppSettings {
   return {
@@ -241,7 +295,7 @@ export function createSettingsExportData(settings: AppSettings): AppSettings {
 /**
  * Merge an imported settings object over the current one without weakening the
  * local security posture:
- * - an empty imported API key never clears the key configured locally;
+ * - an imported endpoint cannot inherit a different endpoint’s API key;
  * - an import can never enable `unrestrictedMode`;
  * - an import can never turn `confirmSensitiveActions` off;
  * - an import can never relax `safetyStrictness` below the local setting.
@@ -250,11 +304,14 @@ export function mergeImportedSettings(
   current: AppSettings,
   imported: AppSettings,
 ): AppSettings {
+  const endpoint = (url: string) => url.trim().replace(/\/+$/, '')
+  const sameEndpoint =
+    endpoint(imported.modelConfig.baseUrl) === endpoint(current.modelConfig.baseUrl)
   return {
     ...imported,
     modelConfig: {
       ...imported.modelConfig,
-      apiKey: imported.modelConfig.apiKey || current.modelConfig.apiKey,
+      apiKey: imported.modelConfig.apiKey || (sameEndpoint ? current.modelConfig.apiKey : ''),
     },
     unrestrictedMode: imported.unrestrictedMode && current.unrestrictedMode,
     confirmSensitiveActions: imported.confirmSensitiveActions || current.confirmSensitiveActions,
@@ -286,6 +343,9 @@ export function normalizeSettings(candidate: unknown): AppSettings {
       baseUrl: readString(modelConfig.baseUrl, DEFAULT_SETTINGS.modelConfig.baseUrl),
       apiKey: readString(modelConfig.apiKey, DEFAULT_SETTINGS.modelConfig.apiKey),
       model: readString(modelConfig.model, DEFAULT_SETTINGS.modelConfig.model),
+      ...(typeof modelConfig.preferScreenTree === 'boolean'
+        ? { preferScreenTree: modelConfig.preferScreenTree }
+        : {}),
       ...(isModelProviderPreset(rawProvider) ? { provider: rawProvider } : {}),
       ...(isReasoningEffort(modelConfig.reasoningEffort)
         ? { reasoningEffort: modelConfig.reasoningEffort }
@@ -347,7 +407,7 @@ export function normalizeSettings(candidate: unknown): AppSettings {
 }
 
 function readString(value: unknown, fallback: string) {
-  return typeof value === 'string' && value.trim() ? value : fallback
+  return typeof value === 'string' ? value : fallback
 }
 
 function readNumber(value: unknown, fallback: number) {
@@ -355,7 +415,8 @@ function readNumber(value: unknown, fallback: number) {
 }
 
 export function normalizeMaxSteps(value: unknown, fallback = DEFAULT_SETTINGS.maxSteps) {
-  return Math.min(Math.max(readNumber(value, fallback), MIN_AGENT_STEPS), MAX_AGENT_STEPS)
+  const steps = Math.round(readNumber(value, fallback))
+  return Math.min(Math.max(steps, MIN_AGENT_STEPS), MAX_AGENT_STEPS)
 }
 
 function readRangeNumber(value: unknown, fallback: number, min: number, max: number) {

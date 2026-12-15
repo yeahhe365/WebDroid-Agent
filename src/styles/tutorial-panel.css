@@ -1,32 +1,72 @@
+/* Keep the sticky toolbar available while reading the inline guide. */
+.app-shell:has(> .tutorial-panel) {
+  height: auto;
+}
+
+.tutorial-panel ~ .workspace {
+  flex-basis: calc(100dvh - var(--toolbar-height) - 2 * var(--gutter));
+}
+
+.tutorial-panel :is(button, summary) {
+  scroll-margin-top: calc(var(--toolbar-height) + var(--gutter));
+}
+
+@media (max-width: 899px) {
+  .tutorial-panel ~ .workspace {
+    flex-basis: calc(100dvh - var(--toolbar-height) - 3 * var(--gutter) - 44px);
+  }
+}
+
 .tutorial-panel {
+  align-items: start;
   background: var(--panel-bg);
   border: 1px solid var(--border);
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-2xl);
   box-shadow: var(--shadow-panel);
   display: grid;
-  gap: var(--space-4);
-  margin: 0 auto var(--space-7);
-  max-width: 1480px;
-  padding: var(--space-6);
+  flex: 0 0 auto;
+  gap: var(--space-6);
+  grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr);
+  margin: 0 auto;
+  padding: clamp(16px, 3vw, 36px);
+  width: min(100%, 1120px);
+}
+
+.tutorial-panel:focus-visible {
+  outline: 2px solid var(--focus-ring);
 }
 
 .tutorial-header {
   align-items: flex-start;
   display: flex;
   gap: var(--space-4);
+  grid-column: 1 / -1;
   justify-content: space-between;
 }
 
-.tutorial-header p:last-child {
-  color: var(--text-secondary);
+.tutorial-header .eyebrow {
+  color: var(--accent);
+}
+
+.tutorial-header h2 {
+  font-size: var(--text-3xl);
+  line-height: var(--leading-tight);
+}
+
+.tutorial-header p:last-child,
+.tutorial-steps p,
+.tutorial-faq p {
+  color: var(--text-muted);
   font-size: var(--text-md);
+  line-height: var(--leading-relaxed);
   margin: var(--space-2) 0 0;
-  max-width: 720px;
+  overflow-wrap: anywhere;
 }
 
 .tutorial-steps {
   display: grid;
   gap: var(--space-3);
+  grid-column: 1 / -1;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   list-style: none;
   margin: 0;
@@ -34,139 +74,124 @@
 }
 
 .tutorial-steps li {
-  background: var(--surface-muted);
+  background: var(--subtle-bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  display: grid;
-  gap: var(--space-3);
-  grid-template-columns: auto 1fr;
-  min-height: 160px;
   padding: var(--space-4);
-  position: relative;
-  transition: border-color var(--duration-normal) var(--ease-productive), box-shadow var(--duration-normal) var(--ease-productive), transform var(--duration-fast) var(--ease-spring);
-}
-
-.tutorial-steps li:hover {
-  border-color: var(--accent-soft-border);
-  box-shadow: var(--shadow-sm), var(--shadow-accent-sm);
-  transform: translateY(-2px);
 }
 
 .tutorial-step-number {
-  align-items: center;
-  background: var(--gradient-primary);
-  border-radius: var(--radius-full);
-  color: var(--on-primary);
-  display: inline-flex;
-  font-size: var(--text-sm);
-  font-weight: var(--font-weight-semibold);
-  height: 22px;
-  justify-content: center;
-  width: 22px;
+  color: var(--text-soft);
+  font: var(--font-weight-medium) var(--text-xs)/1 var(--mono);
+  margin-left: auto;
 }
 
-.tutorial-step-icon {
-  align-items: center;
-  color: var(--accent);
-  display: flex;
-  justify-content: flex-end;
-}
-
-.tutorial-steps h3,
-.tutorial-notes h3,
-.tutorial-faq h3 {
-  color: var(--text);
-  font-size: var(--text-md);
-  line-height: var(--leading-tight);
+.tutorial-panel h3 {
+  font-size: var(--text-lg);
+  line-height: var(--leading-snug);
   margin: 0;
 }
 
-.tutorial-steps p {
-  color: var(--text-secondary);
+.tutorial-steps h3 {
+  align-items: center;
+  display: flex;
+  gap: var(--space-2);
   font-size: var(--text-md);
-  line-height: var(--leading-normal);
-  margin: var(--space-2) 0 0;
+}
+
+.tutorial-steps svg {
+  color: var(--accent);
+  flex: none;
 }
 
 .tutorial-notes {
   background: var(--accent-soft);
   border: 1px solid var(--accent-soft-border);
   border-radius: var(--radius-lg);
-  padding: var(--space-4) var(--space-5);
+  grid-column: 2;
+  padding: var(--space-5);
 }
 
-.tutorial-notes h3 {
+.tutorial-notes h3,
+.tutorial-notes li::marker {
   color: var(--accent-soft-text);
 }
 
 .tutorial-notes ul {
   color: var(--text-secondary);
   display: grid;
-  gap: var(--space-2);
   font-size: var(--text-md);
-  line-height: 1.45;
+  gap: var(--space-2);
+  line-height: var(--leading-relaxed);
   margin: var(--space-3) 0 0;
   padding-left: 18px;
 }
 
 .tutorial-faq {
-  display: grid;
-  gap: var(--space-3);
+  grid-area: 3 / 1;
 }
 
 .tutorial-faq-list {
-  display: grid;
-  gap: var(--space-3);
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: var(--space-2);
 }
 
-.tutorial-faq article {
-  background: var(--surface-muted);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  display: grid;
-  gap: var(--space-2);
-  padding: var(--space-3);
+.tutorial-faq details + details {
+  border-top: 1px solid var(--border-subtle);
 }
 
-.tutorial-faq h4 {
-  color: var(--text);
+.tutorial-faq summary {
+  align-items: center;
+  cursor: pointer;
+  display: flex;
   font-size: var(--text-md);
-  line-height: var(--leading-snug);
-  margin: 0;
+  font-weight: var(--font-weight-semibold);
+  gap: var(--space-2);
+  justify-content: space-between;
+  padding: var(--space-3) 0;
+}
+
+.tutorial-faq summary::-webkit-details-marker {
+  display: none;
+}
+
+.tutorial-faq summary:hover,
+.tutorial-faq [open] summary {
+  color: var(--accent-soft-text);
+}
+
+.tutorial-faq svg {
+  flex-shrink: 0;
+  transition: transform var(--duration-normal) var(--ease-productive);
+}
+
+.tutorial-faq [open] svg {
+  transform: rotate(180deg);
 }
 
 .tutorial-faq p {
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-  margin: 0;
+  margin: 0 var(--space-5) var(--space-4) 0;
 }
 
-@media (max-width: 980px) {
+@media (max-width: 1040px) {
   .tutorial-steps {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
 
-  .tutorial-faq-list {
-    grid-template-columns: 1fr;
+@media (max-width: 760px) {
+  .tutorial-panel {
+    gap: var(--space-4);
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tutorial-notes,
+  .tutorial-faq {
+    grid-area: auto;
   }
 }
 
-@media (max-width: 620px) {
-  .tutorial-panel {
-    padding: var(--space-4);
-  }
-
-  .tutorial-header {
-    gap: var(--space-3);
-  }
-
+@media (max-width: 560px) {
   .tutorial-steps {
-    grid-template-columns: 1fr;
-  }
-
-  .tutorial-steps li {
-    min-height: 0;
+    grid-template-columns: minmax(0, 1fr);
   }
 }

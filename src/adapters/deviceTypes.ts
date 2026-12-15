@@ -5,6 +5,7 @@ import type { DeviceScreenTree } from './uiAutomator'
 export type { DeviceScreenTree } from './uiAutomator'
 
 export type DeviceInfo = {
+  hardware?: { vendor?: number; model?: string; product?: string; device?: string }
   serial: string
   name: string
 }
@@ -38,6 +39,9 @@ export type InstalledApp = {
 
 export type DeviceCommandStep = readonly string[] | { waitMs: number }
 
+/** Safe to surface for type_secret without forwarding device output. */
+export const INPUT_METHOD_RESTORE_WARNING = 'Warning: the previous Android input method could not be restored.'
+
 /**
  * The argv a backend should report for a command step, or null for timer
  * steps. Kept pure so the "waits are not commands" rule is testable without a
@@ -48,6 +52,8 @@ export function toReportableDeviceCommand(step: DeviceCommandStep): readonly str
 }
 
 export type ExecuteActionOptions = {
+  /** Secrets must never be checked by reading the editable field. */
+  sensitiveInput?: boolean
   confirmSensitiveAction?: (message: string, action: AgentAction) => boolean | Promise<boolean>
   signal?: AbortSignal
   /** Reports each argv the backend is about to send, in order. */
@@ -73,7 +79,7 @@ export type DeviceRetryOptions = {
 }
 
 export type DeviceBackend = {
-  connect(): Promise<DeviceInfo>
+  connect(excludedSerials?: ReadonlySet<string>): Promise<DeviceInfo>
   disconnect(): Promise<void>
   screenshot(options?: DeviceScreenshotOptions): Promise<DeviceScreenshot>
   getCurrentApp(): Promise<string>
@@ -98,10 +104,13 @@ export type DeviceBackendErrorKind = 'io' | 'timeout'
 export type DeviceBackendErrorCode =
   | 'webusb-unavailable'
   | 'no-device-selected'
+  | 'device-already-connected'
   | 'device-not-connected'
   | 'invalid-screenshot'
 
 export class DeviceBackendError extends Error {
+  /** A missing receipt is not evidence that a write failed to reach the device. */
+  readonly writeOutcome?: 'not_sent' | 'unknown'
   readonly kind: DeviceBackendErrorKind
   readonly code?: DeviceBackendErrorCode
 
@@ -109,9 +118,11 @@ export class DeviceBackendError extends Error {
     message: string,
     kind: DeviceBackendErrorKind = 'io',
     code?: DeviceBackendErrorCode,
+    writeOutcome?: 'not_sent' | 'unknown',
   ) {
     super(message)
     this.name = 'DeviceBackendError'
+    this.writeOutcome = writeOutcome
     this.kind = kind
     this.code = code
   }

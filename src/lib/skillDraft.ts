@@ -17,13 +17,29 @@ export type SkillDraftStep = {
   success?: boolean
 }
 
-export type DraftedSkill = {
-  id: string
+export type SkillStatus = 'trial' | 'enabled' | 'paused'
+export type SkillOutcome = 'success' | 'failure'
+
+export type SkillText = {
   title: string
   whenToUse: string
   steps: string[]
   app?: string
+}
+
+export type SkillRevision = SkillText & { replacedAt: number }
+
+export type DraftedSkill = SkillText & {
+  id: string
+  version?: number
+  history?: SkillRevision[]
   createdAt: number
+  status?: SkillStatus
+  source?: { threadId: string; runId?: string }
+  /** Newest first, excluding cancelled, unadopted or inconclusive runs. */
+  recent?: SkillOutcome[]
+  lastSuggestion?: { at: number; adopted: boolean; runId?: string }
+  autoPaused?: boolean
 }
 
 /** Fewer real actions than this is a one-off, not a procedure. */
@@ -60,6 +76,7 @@ function skillId(task: string, now: number) {
 export function draftSkill(input: {
   task: string
   steps: readonly SkillDraftStep[]
+  source?: DraftedSkill['source']
   now?: number
 }): DraftedSkill | null {
   const task = input.task.trim()
@@ -70,14 +87,15 @@ export function draftSkill(input: {
   if (usable.length < SKILL_MIN_STEPS) {
     return null
   }
+  // Evaluate the original values before truncation can split a secret.
+  if (sensitiveCategory(task) || usable.some((step) =>
+    sensitiveCategory(`${step.action}: ${step.summary ?? ''}`) || (step.app && sensitiveCategory(step.app)),
+  )) {
+    return null
+  }
   const steps = usable.map(describeStep)
   const title = truncateRetainedText(task.split('\n')[0], SKILL_TITLE_MAX, '…')
   const app = usable.find((step) => step.app)?.app
-  // A skill is stored and replayed, so it must not carry a credential into
-  // every later prompt.
-  if (steps.some((step) => sensitiveCategory(step)) || sensitiveCategory(title)) {
-    return null
-  }
   const now = input.now ?? Date.now()
   return {
     id: skillId(task, now),
@@ -86,6 +104,8 @@ export function draftSkill(input: {
     steps,
     ...(app ? { app } : {}),
     createdAt: now,
+    status: 'trial',
+    ...(input.source && { source: input.source }),
   }
 }
 

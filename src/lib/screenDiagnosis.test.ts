@@ -119,6 +119,21 @@ describe('screen diagnosis', () => {
     expect(treeSignature(undefined)).toBe('')
   })
 
+  it('fingerprints checked controls and keeps unknown distinct from unchecked', () => {
+    const switchNode = (checked?: boolean) => node({
+      className: 'android.widget.Switch',
+      text: 'Notifications',
+      checkable: true,
+      ...(checked === undefined ? {} : { checked }),
+    })
+    const off = tree(switchNode(false))
+    const on = tree(switchNode(true))
+    const unknown = tree(switchNode())
+
+    expect(treeSignature(off)).not.toBe(treeSignature(on))
+    expect(treeSignature(off)).not.toBe(treeSignature(unknown))
+  })
+
   it('says nothing in the prompt for a normal screen', () => {
     expect(formatScreenStateForPrompt({ state: 'normal', needsHuman: false })).toBe('')
   })

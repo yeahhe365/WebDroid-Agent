@@ -112,7 +112,10 @@ export type DoubleTapAction = {
 
 export type WaitAction = {
   action: 'wait'
+  /** Maximum wait when a screen-text condition is supplied. */
   ms: number
+  untilText?: string
+  absent?: boolean
   reason?: string
 }
 
@@ -136,6 +139,7 @@ export type NoteAction = {
 export type InteractAction = {
   action: 'interact'
   message: string
+  options?: string[]
   reason?: string
 }
 
@@ -198,7 +202,15 @@ export type DoneAction = {
   reason?: string
 }
 
-export type AgentAction =
+export type ActionProgress = {
+  id: string
+  label: string
+  /** Verbatim text from the source step. An empty quote remains unverified. */
+  evidence: string
+  step?: number
+}
+
+export type AgentAction = { progress?: ActionProgress } & (
   | TapAction
   | TapRefAction
   | SwipeAction
@@ -223,6 +235,7 @@ export type AgentAction =
   | SequenceAction
   | RepeatAction
   | DoneAction
+)
 
 export class ActionValidationError extends Error {
   constructor(message: string) {

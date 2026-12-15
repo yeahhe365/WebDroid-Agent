@@ -1,21 +1,23 @@
-import { buildChatCompletionPayload, buildFinalResponsePayload } from './openAiPayload'
+import {
+  buildChatCompletionPayload,
+  buildFinalResponsePayload,
+  buildRepairActionRequest,
+} from './openAiPayload'
 import { OpenAiClientError } from './openAiErrors'
 import {
   extractAssistantText,
   formatApiError,
-  normalizeTokenUsage,
   readJsonOrUndefined,
+  readStreamingModelText,
 } from './openAiResponse'
-import {
-  buildRepairTask,
-  fetchWithRetry,
-} from './httpRetry'
+import { fetchWithRetry } from './httpRetry'
 import { withModelRequestTimeout } from './modelRequestTimeout'
 import type {
   ChatCompletionPayload,
   ChatMessage,
   CompletionRequest,
   FinalResponseRequest,
+  ModelRequestControls,
   ModelTokenUsage,
   OpenAiClient,
   RepairActionRequest,
@@ -43,10 +45,7 @@ export function createGeminiClient(
   options: GeminiClientOptions = {},
 ): OpenAiClient {
   async function postGemini(
-    request: Pick<
-      CompletionRequest,
-      'baseUrl' | 'apiKey' | 'model' | 'stream' | 'signal' | 'onUsage'
-    >,
+    request: Pick<CompletionRequest, 'baseUrl' | 'apiKey' | 'model' | 'stream'> & ModelRequestControls,
     payload: ChatCompletionPayload,
   ) {
     const baseUrl = (request.baseUrl || GEMINI_BASE_URL).trim().replace(/\/+$/, '')
@@ -72,18 +71,21 @@ export function createGeminiClient(
             retryDelaysMs: options.retryDelaysMs ?? DEFAULT_GEMINI_RETRY_DELAYS_MS,
             signal,
             label: 'Gemini request',
+            beforeSend: request.beforeSend,
+            onAttempt: request.onAttempt,
+            onUsage: request.onUsage,
           },
         )
 
         if (useStream) {
           if (!response.ok) {
-            const body = await readJsonOrUndefined(response)
+            const body = await readJsonOrUndefined(response, request.onUsage)
             throw new OpenAiClientError(formatApiError(response.status, body))
           }
-          return readStreamingGeminiText(response, request.onUsage)
+          return readStreamingGeminiText(response, request.onUsage, signal)
         }
 
-        const body = (await readJsonOrUndefined(response)) as
+        const body = (await readJsonOrUndefined(response, request.onUsage)) as
           | GeminiGenerateContentResponse
           | undefined
 
@@ -91,33 +93,23 @@ export function createGeminiClient(
           throw new OpenAiClientError(formatApiError(response.status, body))
         }
 
-        const text = extractGeminiText(body)
-        const usage = normalizeTokenUsage(body?.usageMetadata)
-        if (usage) {
-          request.onUsage?.(usage)
-        }
-        return text
+        return extractGeminiText(body)
       },
       { signal: request.signal, timeoutMs: options.timeoutMs, label: 'Gemini request' },
     )
   }
 
+  function completeAction(request: CompletionRequest) {
+    return postGemini(request, buildChatCompletionPayload(request))
+  }
+
   return {
-    completeAction(request: CompletionRequest) {
-      return postGemini(request, buildChatCompletionPayload(request))
-    },
+    completeAction,
     completeFinalResponse(request: FinalResponseRequest) {
       return postGemini(request, buildFinalResponsePayload(request))
     },
     repairAction(request: RepairActionRequest) {
-      return postGemini(
-        { ...request, stream: false },
-        buildChatCompletionPayload({
-          ...request,
-          stream: false,
-          task: buildRepairTask(request),
-        }),
-      )
+      return completeAction(buildRepairActionRequest(request))
     },
   }
 }
@@ -182,13 +174,24 @@ function parseDataUrl(url: string): { mimeType: string; data: string } | null {
   return { mimeType: match[1], data: match[2] }
 }
 
+function readCandidate(response: GeminiGenerateContentResponse) {
+  const candidate = response.candidates?.[0]
+  const reason = candidate?.finishReason
+  if (reason && reason !== 'STOP' && reason !== 'FINISH_REASON_UNSPECIFIED') {
+    throw new OpenAiClientError(`Gemini did not finish its answer (${reason}).`)
+  }
+  const text = candidate?.content?.parts
+    ?.map(part => 'thought' in part && part.thought === true ? '' : part.text ?? '')
+    .join('')
+  return { text, complete: reason === 'STOP' }
+}
+
 function extractGeminiText(response: GeminiGenerateContentResponse | undefined): string {
   if (!response || response.error) {
     const message = response?.error?.message ?? 'No assistant content returned by model.'
     throw new OpenAiClientError(message)
   }
-  const parts = response.candidates?.[0]?.content?.parts
-  const text = parts?.map((part) => part.text ?? '').join('').trim()
+  const text = readCandidate(response).text?.trim()
   if (!text) {
     // Fall back to OpenAI shape in case a proxy/Gemini-OpenAI endpoint answered.
     return extractAssistantText(response)
@@ -196,71 +199,10 @@ function extractGeminiText(response: GeminiGenerateContentResponse | undefined):
   return text
 }
 
-async function readStreamingGeminiText(
+function readStreamingGeminiText(
   response: Response,
   onUsage?: (usage: ModelTokenUsage) => void,
+  signal?: AbortSignal,
 ): Promise<string> {
-  const body = response.body
-  if (!body) {
-    throw new OpenAiClientError('Model API returned an empty stream.')
-  }
-
-  const reader = body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  let text = ''
-
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) {
-      break
-    }
-    buffer += decoder.decode(value, { stream: true })
-    const parts = buffer.split(/\r?\n\r?\n/)
-    buffer = parts.pop() ?? ''
-    for (const part of parts) {
-      text += parseSsePart(part, onUsage)
-    }
-  }
-  if (buffer.trim()) {
-    text += parseSsePart(buffer, onUsage)
-  }
-
-  const trimmed = text.trim()
-  if (!trimmed) {
-    throw new OpenAiClientError('No assistant content returned by model.')
-  }
-  return trimmed
-}
-
-function parseSsePart(
-  part: string,
-  onUsage?: (usage: ModelTokenUsage) => void,
-): string {
-  let text = ''
-  const lines = part.split(/\r?\n/)
-  for (const line of lines) {
-    if (!line.startsWith('data:')) {
-      continue
-    }
-    const data = line.slice(5).trim()
-    if (!data || data === '[DONE]') {
-      continue
-    }
-    try {
-      const payload = JSON.parse(data) as GeminiGenerateContentResponse
-      const usage = normalizeTokenUsage(payload.usageMetadata)
-      if (usage) {
-        onUsage?.(usage)
-      }
-      const parts = payload.candidates?.[0]?.content?.parts
-      const chunk = parts?.map((part) => part.text ?? '').join('') ?? ''
-      if (chunk) {
-        text += chunk
-      }
-    } catch {
-      // Ignore malformed keepalive events.
-    }
-  }
-  return text
+  return readStreamingModelText(response, onUsage, readCandidate, signal)
 }

@@ -6,6 +6,7 @@
 .doctor-results > strong {
   color: var(--text);
   font-size: var(--text-md);
+  overflow-wrap: anywhere;
 }
 
 .doctor-check-list {
@@ -17,7 +18,7 @@
   align-items: start;
   border-top: 1px solid var(--border);
   display: grid;
-  gap: 9px;
+  gap: var(--space-3);
   grid-template-columns: auto minmax(0, 1fr);
   padding-top: var(--space-2);
 }
@@ -29,8 +30,9 @@
 
 .doctor-check > span {
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-full);
+  border-radius: var(--radius-sm);
   color: var(--text-soft);
+  font-family: var(--mono);
   font-size: var(--text-2xs);
   font-weight: var(--font-weight-semibold);
   line-height: 1;
@@ -70,13 +72,14 @@
 .doctor-check strong {
   color: var(--text);
   font-size: var(--text-md);
+  overflow-wrap: anywhere;
 }
 
 .doctor-check p,
 .doctor-check small {
   color: var(--text-soft);
   font-size: var(--text-sm);
-  line-height: 1.35;
+  line-height: var(--leading-relaxed);
   margin: 0;
   overflow-wrap: anywhere;
 }

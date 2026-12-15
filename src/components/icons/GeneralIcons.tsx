@@ -41,10 +41,7 @@ export const IconNewChat: FC<IconProps> = ({
   </svg>
 )
 
-/**
- * Cherry Studio 原版侧边栏折叠/展开图标 - 1:1 复刻
- * 双横线极简设计，兼顾轻量与清晰度。
- */
+/** History drawer with a visible sidebar. */
 export const IconSidebarToggle: FC<IconProps> = ({
   size = defaultSize,
   strokeWidth = defaultStroke,
@@ -68,8 +65,8 @@ export const IconSidebarToggle: FC<IconProps> = ({
     aria-hidden={ariaHidden ?? (ariaLabel ? undefined : true)}
     {...props}
   >
-    <line x1="4" x2="20" y1="8" y2="8" />
-    <line x1="4" x2="14" y1="16" y2="16" />
+    <rect x="3" y="4" width="18" height="16" rx="3" />
+    <path d="M9 4v16" />
   </svg>
 )
 

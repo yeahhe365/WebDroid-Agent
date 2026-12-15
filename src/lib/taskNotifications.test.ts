@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { isPageInUse, showTaskNotification } from './taskNotifications'
+import { isPageInUse, requestTaskNotificationPermission, showTaskNotification } from './taskNotifications'
 
 describe('isPageInUse', () => {
   it('is true only when the page is visible AND the window has focus', () => {
@@ -55,6 +55,15 @@ describe('showTaskNotification', () => {
     vi.restoreAllMocks()
     // Drop the own-property override so jsdom's prototype getter applies again.
     delete (document as unknown as Record<string, unknown>).visibilityState
+  })
+
+  it('reports denied when a browser rejects a permission prompt', async () => {
+    MockNotification.permission = 'default'
+    Object.defineProperty(MockNotification, 'requestPermission', {
+      configurable: true,
+      value: vi.fn().mockRejectedValue(new Error('Not supported')),
+    })
+    await expect(requestTaskNotificationPermission()).resolves.toBe('denied')
   })
 
   it('stays quiet while the user is looking at the page', () => {

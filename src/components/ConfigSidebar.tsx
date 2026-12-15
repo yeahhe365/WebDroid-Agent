@@ -1,7 +1,6 @@
 import { X } from 'lucide-react'
 import { useRef } from 'react'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
-import { useOverlayLayer } from '../hooks/useOverlayLayer'
 import { useAppCopy } from './AppContext'
 import { IconButton } from './primitives'
 import type { ActionProtocol } from '../lib/actionProtocol'
@@ -17,6 +16,10 @@ import type {
   DeviceControlState,
 } from '../lib/deviceControlTypes'
 import { ModelPanel } from './ModelPanel'
+import '../styles/config-panel.css'
+import '../styles/model-panel.css'
+import '../styles/device-panel.css'
+import '../styles/device-options.css'
 
 export type ConfigSidebarProps = {
   deviceActions: DeviceControlActions
@@ -35,7 +38,7 @@ export type ConfigSidebarProps = {
   onScreenBlackoutDuringAutoControlChange: (value: boolean) => void
   onSelectTarget: (target: ConfigTarget) => void
   onStreamResponsesChange: (value: boolean) => void
-  onTestConnection?: () => Promise<ModelConnectionTestResult>
+  onTestConnection?: (signal?: AbortSignal) => Promise<ModelConnectionTestResult>
   onToggleOpen: () => void
   screenBlackoutDuringAutoControl: boolean
   streamResponses: boolean
@@ -65,7 +68,6 @@ export function ConfigSidebar({
   const closeButtonRef = useRef<HTMLButtonElement | null>(null)
   void _onSelectTarget
 
-  useOverlayLayer(isOpen, onToggleOpen)
   useDialogFocusTrap({
     active: isOpen,
     containerRef: panelRef,

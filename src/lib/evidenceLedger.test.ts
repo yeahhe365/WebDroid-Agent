@@ -122,4 +122,68 @@ describe('EvidenceLedger', () => {
 
     expect(ledger.entries[0].text).toBe('设置 已打开')
   })
+
+  it('records only readable screen and foreground-app facts from a model step', () => {
+    const ledger = new EvidenceLedger()
+    ledger.observe({
+      index: 4,
+      currentApp: '购物应用',
+      screenTree: { nodes: [
+        { index: 0, text: '耳机', className: 'android.widget.EditText', focused: true, bounds: { left: 0, top: 0, right: 300, bottom: 40 } },
+        { index: 1, text: '耳机 黑色款 599 元', className: 'android.widget.TextView' },
+        { index: 2, text: '耳机 白色款 699 元', className: 'android.widget.TextView' },
+        { index: 3, text: '密码', className: 'android.widget.EditText', password: true },
+      { index: 4, text: '123456', className: 'android.widget.TextView' },
+        { index: 5, text: 'sk-1234567890123456789012', className: 'android.widget.TextView' },
+        { index: 6, text: '6214 8301 2345 6789', className: 'android.widget.TextView' },
+      ] },
+    })
+
+    expect(ledger.entries).toEqual([
+      { id: 1, kind: 'app', text: '购物应用', app: '购物应用', step: 4 },
+      { id: 2, kind: 'screen', text: '耳机 黑色款 599 元\n耳机 白色款 699 元', app: '购物应用', step: 4 },
+    ])
+  })
+
+  it('does not treat tool results or an edit-field echo as independent observations', () => {
+    const ledger = new EvidenceLedger()
+    ledger.add({ kind: 'tool_result', text: '价格 98765 元', step: 1 })
+    ledger.observe({ index: 2, currentApp: '商店', screenTree: { nodes: [
+      { index: 0, text: '关键词 98765', className: 'android.widget.EditText', focused: true },
+      { index: 1, text: '关键词 98765', className: 'android.widget.TextView' },
+      { index: 2, text: '键盘 价格 98765 元', className: 'android.widget.TextView', packageName: 'com.android.inputmethod.latin' },
+      { index: 3, text: '键盘 价格 98765 元', className: 'android.widget.TextView', packageName: 'com.android.inputmethod.latin' },
+    ] } })
+
+    expect(ledger.verifyProgress('98765 元')).toBeUndefined()
+    expect(ledger.snapshot().map(({ text }) => text)).toEqual(['商店'])
+  })
+
+  it('snapshots and restores bounded, safe read evidence only', () => {
+    const ledger = new EvidenceLedger()
+    ledger.observe({ index: 3, currentApp: 'Chrome', screenTree: { nodes: [
+      { index: 0, text: '订单号 A123', className: 'android.widget.TextView' },
+      { index: 1, text: '总价 899 元', className: 'android.widget.TextView' },
+    ] } })
+    ledger.add({ kind: 'tool_result', text: '模型写下 总价 899 元', step: 3 })
+    const saved = ledger.snapshot()
+    const restored = new EvidenceLedger()
+    restored.restore(saved)
+    restored.restore([{ id: 9, kind: 'tool_result', text: '误导价 98765 元', step: 9 }])
+
+    expect(saved).toHaveLength(2)
+    expect(restored.entries.map((entry) => entry.kind)).toEqual(['app', 'screen'])
+    expect(restored.verifyProgress('总价 899 元')).toMatchObject({ step: 3, app: 'Chrome', kind: 'screen' })
+    expect(restored.verifyProgress('999 元')).toBeUndefined()
+  })
+
+  it('requires progress quotes to come from one matching line and the optional step', () => {
+    const ledger = new EvidenceLedger()
+    ledger.add({ kind: 'screen', text: '单价 599 元\n数量 8 件', app: '商店', step: 1 })
+
+    expect(ledger.verifyProgress('599 元')).toEqual({ step: 1, kind: 'screen', app: '商店' })
+    expect(ledger.verifyProgress('599 元', 2)).toBeUndefined()
+    expect(ledger.verifyProgress('59 元')).toBeUndefined()
+    expect(ledger.verifyProgress('单价 599 元\n数量 8 件')).toBeUndefined()
+  })
 })

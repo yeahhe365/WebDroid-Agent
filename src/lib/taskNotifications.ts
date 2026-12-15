@@ -46,7 +46,11 @@ export async function requestTaskNotificationPermission() {
     return 'denied' as NotificationPermission
   }
 
-  return globalThis.Notification.requestPermission()
+  try {
+    return await globalThis.Notification.requestPermission()
+  } catch {
+    return 'denied' as NotificationPermission
+  }
 }
 
 export function showTaskNotification({ detail, title }: TaskNotificationPayload) {

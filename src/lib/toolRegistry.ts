@@ -1,4 +1,8 @@
-import type { DeviceBackend, ExecuteActionOptions } from '../adapters/deviceTypes'
+import {
+  INPUT_METHOD_RESTORE_WARNING,
+  type DeviceBackend,
+  type ExecuteActionOptions,
+} from '../adapters/deviceTypes'
 import {
   resolveCustomTool,
   resolveSecretValue,
@@ -11,12 +15,15 @@ import {
   type ActionSafetyContext,
   type ActionSafetyDecision,
 } from './actionSafetyPolicy'
-import type { AgentAction, TakeOverKind } from './actionTypes'
+import type { AgentAction, ScreenSize, TakeOverKind } from './actionTypes'
+import { getSensitiveActionMessage } from '../adapters/sensitiveActions'
 import { recallThreadScreenshot, type AgentThread, type ReviewKind } from './agentThread'
 import { delayWithAbort, isAbortError, throwIfAborted, withAbort } from './abortSignal'
-import { classifyThrownFailure, type FailureClass } from './failureTaxonomy'
+import { waitForText } from './conditionalWait'
+import { classifyThrownFailure, isDeviceWriteOutcomeUnknown, type FailureClass } from './failureTaxonomy'
 import type { ElementRefStabilizer } from './elementRefs'
-import type { TapRefAction } from './actionTypes'
+import type { DeviceScreenTree } from '../adapters/uiAutomator'
+import { treeSignature } from './screenDiagnosis'
 
 export type ActionToolParameter = {
   type: 'string' | 'number' | 'boolean' | 'object' | 'list'
@@ -38,6 +45,8 @@ export type ActionToolResult = {
   safetyDecision?: Exclude<ActionSafetyDecision, 'allow'>
   takeoverKind?: TakeOverKind
   reviewKind?: ReviewKind
+  /** Number of successful children in an interrupted or failed composite. */
+  completedActions?: number
 }
 
 export type ActionToolContext = {
@@ -53,9 +62,17 @@ export type ActionToolContext = {
    * record what actually ran on the device.
    */
   onDeviceCommand?: (argv: readonly string[]) => void
+  /** Save a marker after confirmation, before sending any command to the phone. */
+  writeCheckpoint?: { beforeWrite: () => void | Promise<void>; clear: () => void }
   unrestrictedMode?: boolean
   /** Stable element refs for this run, used to resolve tap_ref actions. */
   elementRefs?: ElementRefStabilizer
+  /** The tree and refs displayed to the model for this action. */
+  screenTree?: DeviceScreenTree
+  screenRefs?: ReadonlyMap<number, string>
+  deviceScreen?: ScreenSize
+  /** Rechecked around confirmations and before every action in a composite. */
+  isPlanCurrent?: () => boolean
   /**
    * Invoked when an irreversible action (factory reset, account deletion, payment)
    * is blocked even in unrestricted mode. Lets the caller log the event to the
@@ -183,7 +200,17 @@ export const DEFAULT_ACTION_TOOL_SIGNATURES = {
       ms: {
         type: 'number',
         required: false,
-        description: 'Legacy milliseconds to wait.',
+        description: 'Delay or conditional timeout in milliseconds.',
+      },
+      untilText: {
+        type: 'string',
+        required: false,
+        description: 'Wait for this text in the screen tree.',
+      },
+      absent: {
+        type: 'boolean',
+        required: false,
+        description: 'With untilText, wait for the text to disappear.',
       },
     },
   },
@@ -312,6 +339,23 @@ export class ActionToolRegistry {
 
   async execute(action: AgentAction, context: ActionToolContext): Promise<ActionToolResult> {
     throwIfAborted(context.signal)
+    // Some adapters reuse their objects between reads. Keep the model's view
+    // fixed through a confirmation dialog and every child of a composite.
+    const { screenTree, screenRefs, safetyContext } = context
+    const captured = { ...context }
+    if (screenTree) {
+      const nodes = screenTree.nodes.map((node) => node.bounds ? { ...node, bounds: { ...node.bounds } } : { ...node })
+      captured.screenTree = { nodes }
+    }
+    if (screenRefs) captured.screenRefs = new Map(screenRefs)
+    if (safetyContext?.deviceState) {
+      captured.safetyContext = { ...safetyContext, deviceState: { ...safetyContext.deviceState } }
+    }
+    return this.#execute(action, action.action === 'tap_ref' ? withRefSnapshot(captured) : captured)
+  }
+
+  async #execute(action: AgentAction, context: ActionToolContext): Promise<ActionToolResult> {
+    throwIfAborted(context.signal)
 
     const toolName = action.action
     if (action.action === 'interact') {
@@ -359,6 +403,14 @@ export class ActionToolRegistry {
       }
     }
 
+    let checkpoint: ActionToolContext['writeCheckpoint']
+    let dispatched = false
+    try {
+      assertPlanCurrent(context)
+    } catch (caught) {
+      return staleResult(toolName, caught)
+    }
+
     if (this.#disabled.has(toolName)) {
       return {
         toolName,
@@ -404,56 +456,90 @@ export class ActionToolRegistry {
       }
     }
 
-    let safetyConfirmed = false
-    if (safety.decision === 'confirm') {
-      const message = safety.message ?? `Safety policy requires confirmation before ${toolName}.`
-      const confirmed = context.confirmSensitiveAction
-        ? await withAbort(
-            Promise.resolve(context.confirmSensitiveAction(message, action)),
-            context.signal,
-          )
-        : false
-      if (!confirmed) {
-        return {
-          toolName,
-          success: false,
-          summary: `Sensitive action blocked: ${message}`,
-          safetyDecision: 'confirm',
-          reviewKind: 'confirm',
+    try {
+      // The backend can also ask for confirmation on a model-marked tap.
+      // Ask here so the plan and the target can be rechecked after the dialog.
+      const promptAction = safety.decision !== 'confirm' && action.action === 'tap_ref' &&
+        (action.message || action.risk === 'sensitive')
+        ? (await prepareActionForCurrentScreen(action, context)).action
+        : action
+      if (promptAction !== action) assertPlanCurrent(context)
+      const message = safety.decision === 'confirm'
+        ? safety.message ?? `Safety policy requires confirmation before ${toolName}.`
+        : getSensitiveActionMessage(promptAction)
+      if (message) {
+        const confirmed = context.confirmSensitiveAction
+          ? await withAbort(
+              Promise.resolve(context.confirmSensitiveAction(message, promptAction)),
+              context.signal,
+            )
+          : false
+        assertPlanCurrent(context)
+        if (!confirmed) {
+          return {
+            toolName,
+            success: false,
+            summary: `Sensitive action blocked: ${message}`,
+            safetyDecision: 'confirm',
+            reviewKind: 'confirm',
+          }
         }
       }
-      safetyConfirmed = true
-    }
 
-    try {
       throwIfAborted(context.signal)
+      assertPlanCurrent(context)
+      if (context.writeCheckpoint && (SCREEN_ACTIONS.has(action.action) || action.action === 'set_clipboard')) {
+        checkpoint = context.writeCheckpoint
+        try {
+          await withAbort(Promise.resolve(checkpoint.beforeWrite()), context.signal)
+        } catch (caught) {
+          if (context.signal?.aborted) throw caught
+          checkpoint.clear()
+          return {
+            toolName, success: false, failureKind: 'checkpoint_failed',
+            summary: 'Failed to save the pending action. This command was not sent.',
+          }
+        }
+        throwIfAborted(context.signal)
+        assertPlanCurrent(context)
+      }
+      // IndexedDB may take long enough for the phone to change screens.
+      // Verify the target after saving and immediately before dispatch.
+      const prepared = await prepareActionForCurrentScreen(action, context)
+      throwIfAborted(context.signal)
+      assertPlanCurrent(context)
+      dispatched = true
       const summary = await withAbort(
         Promise.resolve(
-          entry.execute(action, {
+          entry.execute(prepared.action, {
             ...context,
-            confirmSensitiveAction: safetyConfirmed ? () => true : context.confirmSensitiveAction,
+            confirmSensitiveAction: message ? () => true : context.confirmSensitiveAction,
           }),
         ),
         context.signal,
       )
+      checkpoint?.clear()
       return {
         toolName,
         success: true,
-        summary,
+        summary: [summary, prepared.note].filter(Boolean).join('\n'),
       }
     } catch (caught) {
+      const failureKind = classifyThrownFailure(caught)
+      if (!dispatched || (!isAbortError(caught) && !isDeviceWriteOutcomeUnknown({ toolName, success: false, failureKind }))) {
+        checkpoint?.clear()
+      }
       if (isAbortError(caught)) {
         throw caught
       }
-      return {
-        toolName,
-        success: false,
-        summary: caught instanceof Error ? caught.message : String(caught),
-        failureKind:
-          caught instanceof StaleElementRefError
-            ? 'action_stale'
-            : classifyThrownFailure(caught),
-      }
+      return caught instanceof StaleElementRefError
+        ? staleResult(toolName, caught)
+        : {
+            toolName,
+            success: false,
+            summary: caught instanceof Error ? caught.message : String(caught),
+            failureKind,
+          }
     }
   }
 
@@ -466,30 +552,43 @@ export class ActionToolRegistry {
       action.action === 'sequence'
         ? action.actions
         : Array.from({ length: action.count }, () => ({ ...action.actionToRepeat }))
+    const refContext = withRefSnapshot(context)
 
     for (const [index, childAction] of childActions.entries()) {
-      throwIfAborted(context.signal)
-      const result = await this.execute(childAction, context)
       const stepLabel =
         action.action === 'repeat'
           ? `repeat ${index + 1}/${childActions.length}`
           : `action ${index + 1}/${childActions.length}`
+      let result: ActionToolResult
+      try {
+        if (action.action === 'repeat' && index > 0 && action.delayMs) {
+          await delayWithAbort(action.delayMs, context.signal)
+        }
+        result = await this.#execute(childAction, childAction.action === 'tap_ref' ? refContext : context)
+      } catch (caught) {
+        if (!isAbortError(caught)) throw caught
+        // Preserve the already completed children even if the current write
+        // was interrupted before the device acknowledged it.
+        result = {
+          toolName: childAction.action,
+          success: false,
+          failureKind: 'aborted',
+          summary: 'Interrupted. Check the screen before repeating this action.',
+        }
+      }
       summaries.push(`${stepLabel} ${result.toolName}: ${result.summary}`)
 
       if (!result.success) {
         return {
+          ...result,
           toolName: action.action,
-          success: false,
-          summary: [`${action.action} stopped at ${stepLabel}.`, ...summaries].join('\n'),
-          ...(result.failureKind ? { failureKind: result.failureKind } : {}),
-          ...(result.safetyDecision ? { safetyDecision: result.safetyDecision } : {}),
-          ...(result.takeoverKind ? { takeoverKind: result.takeoverKind } : {}),
-          ...(result.reviewKind ? { reviewKind: result.reviewKind } : {}),
+          ...(index > 0 ? { completedActions: index } : {}),
+          summary: [
+            `${action.action} stopped at ${stepLabel}.`,
+            ...(index > 0 ? [`${index} earlier action(s) completed. Do not repeat them.`] : []),
+            ...summaries,
+          ].join('\n'),
         }
-      }
-
-      if (action.action === 'repeat' && action.delayMs && index < childActions.length - 1) {
-        await delayWithAbort(action.delayMs, context.signal)
       }
     }
 
@@ -509,14 +608,185 @@ export function createDefaultActionToolRegistry(disabledTools: readonly ActionTo
   for (const [name, signature] of Object.entries(DEFAULT_ACTION_TOOL_SIGNATURES)) {
     registry.register(name as ActionToolName, {
       ...signature,
-      execute: (action, context) =>
-        action.action === 'tap_ref'
-          ? executeTapRefAction(action, context)
-          : executeDefaultAction(action, context),
+      execute: (action, context) => executeDefaultAction(action, context),
     })
   }
 
   return registry
+}
+
+type PreparedAction = { action: AgentAction; note?: string }
+
+// A stabilizer identifies issued refs only. Its last tree may predate the
+// current plan, so it cannot establish the source of raw coordinates.
+function withRefSnapshot(context: ActionToolContext): ActionToolContext {
+  if (context.screenTree || context.screenRefs || !context.elementRefs) return context
+  const snapshot = context.elementRefs.latestSnapshot()
+  return snapshot ? { ...context, ...snapshot } : context
+}
+
+const POSITION_ACTIONS = new Set<AgentAction['action']>([
+  'tap',
+  'tap_ref',
+  'long_press',
+  'double_tap',
+  'swipe',
+])
+
+const SCREEN_ACTIONS = new Set<AgentAction['action']>([
+  ...POSITION_ACTIONS,
+  'launch',
+  'input_text',
+  'type_secret',
+  'open_url',
+  'paste',
+  'key',
+  'back',
+  'home',
+])
+
+function assertPlanCurrent(context: ActionToolContext) {
+  if (!context.isPlanCurrent) return
+  try {
+    if (context.isPlanCurrent()) return
+  } catch {
+    // A failed freshness check is equivalent to an expired plan.
+  }
+  throw new StaleElementRefError('The action plan is stale. Read the current screen and plan again.')
+}
+
+async function prepareActionForCurrentScreen(
+  action: AgentAction,
+  context: ActionToolContext,
+): Promise<PreparedAction> {
+  if (!SCREEN_ACTIONS.has(action.action)) return { action }
+  const before = context.screenTree
+  if (!before) {
+    if (action.action === 'tap_ref') {
+      throw new StaleElementRefError('The screen snapshot for this element is unavailable. Read the current screen and plan again.')
+    }
+    if (POSITION_ACTIONS.has(action.action) && context.device.getScreenTree) {
+      throw new StaleElementRefError('The screen snapshot for this positional action is unavailable. Read the current screen and plan again.')
+    }
+    return { action }
+  }
+
+  const current = await readCurrentScreen(context)
+  assertSameAppAndOrientation(context, current.state, current.tree)
+  if (action.action === 'tap_ref') {
+    const refs = context.elementRefs
+    const sourceRefs = context.screenRefs
+    if (!refs || !sourceRefs) {
+      throw new StaleElementRefError('Element refs for this screen are unavailable. Read the current screen and plan again.')
+    }
+    const known = refs.resolve(action.ref)
+    if (known.status === 'stale') {
+      throw new StaleElementRefError(`Ref ${action.ref} is stale (${known.cause}). Read the current screen and plan again.`)
+    }
+    const resolved = refs.resolveAgainst(action.ref, before, sourceRefs, current.tree)
+    if (resolved.status === 'stale') {
+      throw new StaleElementRefError(`Ref ${action.ref} is stale (${resolved.cause}). Read the current screen and plan again.`)
+    }
+    // A switch can keep its name, position and ref while an earlier tap or
+    // another user has already moved it to the requested state.
+    const source = before.nodes.find((node) => sourceRefs.get(node.index) === known.ref)
+    if (!source || source.checked !== resolved.node.checked || source.checkable !== resolved.node.checkable ||
+        source.selected !== resolved.node.selected || source.clickable !== resolved.node.clickable) {
+      throw new StaleElementRefError(`Ref ${action.ref} changed state. Read the current screen and plan again.`)
+    }
+    const x = Math.round(resolved.center.x)
+    const y = Math.round(resolved.center.y)
+    ensureCenterOnScreen({ x, y }, context.deviceScreen, action.ref)
+    return {
+      action: {
+        action: 'tap',
+        x,
+        y,
+        ...(action.message ? { message: action.message } : {}),
+        ...(action.risk ? { risk: action.risk } : {}),
+        ...(action.reason ? { reason: action.reason } : {}),
+      },
+      note: `tap_ref ${action.ref} resolved against the current screen to (${x}, ${y}).`,
+    }
+  }
+
+  if (POSITION_ACTIONS.has(action.action) && treeSignature(before) !== treeSignature(current.tree)) {
+    throw new StaleElementRefError('The screen changed since this action was planned. Read the current screen and plan again.')
+  }
+  return { action }
+}
+
+type CurrentScreen = {
+  state: Awaited<ReturnType<DeviceBackend['getDeviceState']>>
+  tree: DeviceScreenTree
+}
+
+async function readCurrentScreen(context: ActionToolContext): Promise<CurrentScreen> {
+  if (!context.device.getScreenTree) {
+    throw new StaleElementRefError('The current screen tree is unavailable. Read the current screen and plan again.')
+  }
+  try {
+    throwIfAborted(context.signal)
+    const state = await withAbort(context.device.getDeviceState(), context.signal)
+    const tree = await withAbort(context.device.getScreenTree(), context.signal)
+    throwIfAborted(context.signal)
+    return { state, tree }
+  } catch (caught) {
+    if (isAbortError(caught)) throw caught
+    throw new StaleElementRefError('Could not verify the current screen. Read it again and plan the action again.')
+  }
+}
+
+function assertSameAppAndOrientation(
+  context: ActionToolContext,
+  currentState: Awaited<ReturnType<DeviceBackend['getDeviceState']>>,
+  currentTree: DeviceScreenTree,
+) {
+  const originalState = context.safetyContext?.deviceState
+  const originalPackage = originalState?.packageName ?? screenPackage(context.screenTree)
+  const currentPackage = currentState.packageName ?? screenPackage(currentTree)
+  if (originalPackage && currentPackage && originalPackage !== currentPackage) {
+    throw new StaleElementRefError('The active app changed since this action was planned. Read the current screen and plan again.')
+  }
+  if (!originalPackage || !currentPackage) {
+    const originalApp = originalState?.app ?? context.safetyContext?.currentApp
+    if (originalApp && currentState.app && originalApp !== 'Unknown' &&
+        currentState.app !== 'Unknown' && originalApp !== currentState.app) {
+      throw new StaleElementRefError('The active app changed since this action was planned. Read the current screen and plan again.')
+    }
+  }
+
+  const originalOrientation = originalState?.orientation
+  const currentOrientation = currentState.orientation
+  if (originalOrientation && currentOrientation &&
+      originalOrientation !== 'unknown' && currentOrientation !== 'unknown' &&
+      originalOrientation !== currentOrientation) {
+    throw new StaleElementRefError('The screen orientation changed since this action was planned. Read the current screen and plan again.')
+  }
+}
+
+function screenPackage(tree?: DeviceScreenTree): string | undefined {
+  return tree?.nodes.find((node) => node.packageName)?.packageName
+}
+
+function ensureCenterOnScreen(
+  center: { x: number; y: number },
+  screen: ScreenSize | undefined,
+  ref: string,
+) {
+  if (!Number.isFinite(center.x) || !Number.isFinite(center.y) || center.x < 0 || center.y < 0 ||
+      (screen && (center.x >= screen.width || center.y >= screen.height))) {
+    throw new StaleElementRefError(`Ref ${ref} has no valid tap point in this screen. Read the current screen and plan again.`)
+  }
+}
+
+function staleResult(toolName: string, caught: unknown): ActionToolResult {
+  return {
+    toolName,
+    success: false,
+    summary: caught instanceof Error ? caught.message : String(caught),
+    failureKind: 'action_stale',
+  }
 }
 
 /**
@@ -531,39 +801,6 @@ class StaleElementRefError extends Error {
   }
 }
 
-async function executeTapRefAction(action: TapRefAction, context: ActionToolContext) {
-  const refs = context.elementRefs
-  if (!refs) {
-    throw new StaleElementRefError(
-      'Element refs are unavailable in this execution context; use tap with coordinates.',
-    )
-  }
-  const resolved = refs.resolve(action.ref)
-  if (resolved.status === 'stale') {
-    throw new StaleElementRefError(
-      `Ref ${action.ref} is stale (${resolved.cause}). Read the current screen_tree and use a ref that is in it, or tap coordinates.`,
-    )
-  }
-  const x = Math.round(resolved.center.x)
-  const y = Math.round(resolved.center.y)
-  const summary = await context.device.execute(
-    {
-      action: 'tap',
-      x,
-      y,
-      ...(action.message ? { message: action.message } : {}),
-      ...(action.risk ? { risk: action.risk } : {}),
-      ...(action.reason ? { reason: action.reason } : {}),
-    },
-    {
-      confirmSensitiveAction: context.confirmSensitiveAction,
-      onDeviceCommand: context.onDeviceCommand,
-      signal: context.signal,
-    },
-  )
-  return [summary, `tap_ref ${action.ref} resolved to (${x}, ${y})`].filter(Boolean).join('\n')
-}
-
 async function executeDefaultAction(action: AgentAction, context: ActionToolContext) {
   if (action.action === 'type_secret') {
     const secret = resolveSecretValue(context.secrets ?? [], action.secretId)
@@ -576,15 +813,23 @@ async function executeDefaultAction(action: AgentAction, context: ActionToolCont
     // the only place that knows the value is a secret, so it is the only place
     // that can drop it at the source; `threadStore` and the trajectory
     // projection keep shape-based guards for data an earlier version recorded.
-    await context.device.execute({
+    const result = await context.device.execute({
       action: 'input_text',
       text: secret,
       clear: action.clear,
       reason: action.reason,
     }, {
       signal: context.signal,
+      sensitiveInput: true,
     })
-    return `Typed secret "${action.secretId}".`
+    return [
+      `Typed secret "${action.secretId}".`,
+      result.includes(INPUT_METHOD_RESTORE_WARNING) ? INPUT_METHOD_RESTORE_WARNING : null,
+    ].filter(Boolean).join('\n')
+  }
+
+  if (action.action === 'wait' && action.untilText) {
+    return waitForText(action, context.device, context.signal)
   }
 
   if (action.action === 'custom_tool') {

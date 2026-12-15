@@ -1,4 +1,4 @@
-/* ═══ Button System — Glass + Spring ═══ */
+/* ═══ Button System — Shared controls ═══ */
 
 .button {
   align-items: center;
@@ -33,8 +33,8 @@
 
 .button:focus-visible {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--focus-ring);
-  outline: none;
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .button:disabled {
@@ -42,15 +42,15 @@
   opacity: 0.45;
 }
 
-/* Primary — Emerald gradient with glow */
+/* Primary action */
 .button--primary {
-  background: var(--gradient-primary);
+  background: var(--brand-fill);
   border-color: transparent;
-  color: var(--on-primary);
+  color: var(--on-brand);
 }
 
 .button--primary:hover:not(:disabled) {
-  background: var(--primary-hover);
+  background: var(--brand-hover);
   border-color: transparent;
 }
 
@@ -131,7 +131,7 @@
   width: 36px;
 }
 
-/* Card — Glass Surface */
+/* Card — Panel surface */
 .card {
   background: var(--surface-muted);
   border: 1px solid var(--border);

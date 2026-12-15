@@ -1,9 +1,14 @@
 // @vitest-environment jsdom
 /// <reference types="node" />
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createAgentThread, recordThreadScreenshot, startThreadTurn, type AgentThread } from '../lib/agentThread'
+import { createUnknownDeviceState } from '../lib/deviceState'
+import { beginThreadRun, startThreadTask } from '../lib/taskRuns'
+import { APP_COPY } from '../lib/appCopy'
+import { AppProvider } from './AppContext'
 import { RunLog, type LogEntry } from './RunLog'
 
 const screenshotLightboxCss = readFileSync('src/styles/screenshot-lightbox.css', 'utf8')
@@ -11,6 +16,24 @@ const screenshotLightboxCss = readFileSync('src/styles/screenshot-lightbox.css',
 afterEach(() => {
   cleanup()
 })
+
+function addStep(thread: AgentThread, index: number, preview: string) {
+  const action = { action: 'back' } as const
+  return startThreadTurn(thread, {
+    id: `turn-${index}`,
+    runId: thread.currentRunId,
+    index,
+    task: thread.task,
+    promptContext: thread.task,
+    modelOutput: '{"action":"back"}',
+    action,
+    executionAction: action,
+    preview,
+    deviceSnapshot: { currentApp: 'Travel', deviceState: createUnknownDeviceState() },
+    timing: { captureMs: 1, currentAppMs: 1, modelMs: 2, parseMs: 1, totalMs: 5 },
+    now: 1000 + index * 100,
+  })
+}
 
 describe('RunLog', () => {
   it('renders a structured empty state when there are no events', () => {
@@ -229,5 +252,158 @@ describe('RunLog', () => {
     render(<RunLog logs={logs} onClear={vi.fn()} />)
 
     expect(screen.queryByText('Failure class')).toBeNull()
+  })
+
+  it('shows the selected persisted run, evidence progress, unavailable screenshots, and export action', () => {
+    const thread = createAgentThread('Compare three hotels', { id: 'thread-run-log', now: 1000 })
+    const { runId } = beginThreadRun(thread, {
+      modelConfig: { model: 'vision-model', provider: 'openai' },
+      task: 'Compare three hotels',
+      runId: 'run-persisted',
+      now: 1100,
+    })
+    const action = { action: 'tap' as const, x: 10, y: 20, reason: 'Open the list' }
+    const turn = startThreadTurn(thread, {
+      id: 'turn-persisted',
+      runId,
+      index: 1,
+      task: 'Compare three hotels',
+      promptContext: 'Task: compare hotels',
+      modelOutput: '{"action":"tap"}',
+      action,
+      executionAction: action,
+      preview: 'Tap hotel list',
+      deviceSnapshot: {
+        currentApp: 'Travel app',
+        deviceState: createUnknownDeviceState(),
+      },
+      timing: { captureMs: 1, currentAppMs: 1, executionMs: 5, modelMs: 2, parseMs: 1, totalMs: 10 },
+      now: 1200,
+    })
+    turn.status = 'executed'
+    turn.executionResult = 'Hotel list opened.'
+    turn.completedAt = 1210
+    turn.progress = [
+      { id: 'first-hotel', label: 'Record first hotel price', source: { step: 1, app: 'Travel app', kind: 'screen' } },
+      { id: 'second-hotel', label: 'Check cancellation terms' },
+    ]
+    turn.review = {
+      verified: false,
+      grounding: { ok: true, violations: [], checkedValues: 1 },
+      sources: [{ step: 1, app: 'Travel app', kind: 'screen' }],
+      reason: 'incomplete',
+    }
+    const exportRun = vi.fn()
+    const onOpenRunLog = vi.fn()
+
+    render(
+      <RunLog
+        logs={[]}
+        onClear={vi.fn()}
+        onExportRun={exportRun}
+        onOpenRunLog={onOpenRunLog}
+        runId={runId}
+        sourceStep={1}
+        thread={thread}
+      />,
+    )
+
+    expect(screen.getByText('Compare three hotels')).toBeTruthy()
+    expect(screen.getByText(/vision-model/)).toBeTruthy()
+    expect(screen.getByText('Running')).toBeTruthy()
+    expect(screen.getByText(/No screenshots are available/)).toBeTruthy()
+    expect(screen.getByText('Record first hotel price')).toBeTruthy()
+    expect(screen.getByText('Check cancellation terms')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Export this run' })).toBeTruthy()
+    expect(document.querySelector('[data-step="1"].is-source-step')).toBeTruthy()
+
+    for (const name of ['Goal progress', 'Answer check']) {
+      const region = within(screen.getByRole('region', { name }))
+      fireEvent.click(region.getByRole('button', { name: /Step 1 · Travel app/i }))
+      expect(onOpenRunLog).toHaveBeenCalledWith(runId, 1)
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Export this run' }))
+    expect(exportRun).toHaveBeenCalledWith(runId)
+  })
+
+  it('shows a clear missing-run state rather than a different run log', () => {
+    const thread = createAgentThread('Historical task', { now: 1000 })
+    const logs: LogEntry[] = [{ id: 1, title: 'Wrong current log', time: '12:00', tone: 'info' }]
+    const view = (thread?: AgentThread) => (
+      <RunLog logs={logs} onClear={vi.fn()} onExportRun={vi.fn()} runId="missing-run" thread={thread} />
+    )
+    const { rerender } = render(view())
+    expect(screen.queryByText('Wrong current log')).toBeNull()
+    rerender(view(thread))
+    expect(screen.queryByText('Wrong current log')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Export this run' })).toBeNull()
+
+    expect(screen.getByText('This run record is unavailable.')).toBeTruthy()
+    expect(screen.queryByText('No events yet')).toBeNull()
+  })
+
+  it('updates a mutable thread and keeps the chosen run isolated when switching back and forth', () => {
+    const thread = createAgentThread('First task', { now: 1000 })
+    const first = beginThreadRun(thread, { modelConfig: { model: 'A' }, runId: 'first', now: 1010 })
+    const view = (runId: string) => <RunLog logs={[]} onClear={vi.fn()} thread={thread} runId={runId} />
+    const { rerender } = render(view(first.runId))
+    expect(screen.getByText('No saved steps in this run.')).toBeTruthy()
+    addStep(thread, 1, 'The first action')
+    recordThreadScreenshot(thread, {
+      step: 1, currentApp: 'Travel', deviceState: createUnknownDeviceState(),
+      screenshot: { dataUrl: 'data:image/png;base64,AA==', screen: { width: 100, height: 200 } },
+    })
+    addStep(thread, 2, 'A later action')
+    first.status = 'paused'
+    rerender(view(first.runId))
+    expect(screen.getByText('Paused')).toBeTruthy()
+    expect(screen.getByText('A later action')).toBeTruthy()
+    expect(screen.getByText(/This screenshot expired/)).toBeTruthy()
+    expect(screen.getByRole('img', { name: /The first action/ })).toBeTruthy()
+    startThreadTask(thread, 'Second task', { now: 1210 })
+    const second = beginThreadRun(thread, { modelConfig: { model: 'B' }, runId: 'second', now: 1220 })
+    addStep(thread, 3, 'A different task')
+    rerender(view(second.runId))
+    expect(screen.queryByText('The first action')).toBeNull()
+    expect(screen.queryByRole('img')).toBeNull()
+    expect(screen.getByText('A different task')).toBeTruthy()
+    rerender(view(first.runId))
+    expect(screen.getByText('A')).toBeTruthy()
+    expect(screen.queryByText('B')).toBeNull()
+    expect(screen.getByText('First task')).toBeTruthy()
+    expect(screen.queryByText('Second task')).toBeNull()
+    expect(screen.queryByText('A different task')).toBeNull()
+  })
+
+  it('follows evidence to an earlier run of the same task and exports that run', () => {
+    const thread = createAgentThread('Compare hotels', { now: 1000 })
+    const prior = beginThreadRun(thread, { modelConfig: { model: 'A' }, now: 1010 })
+    const previous = addStep(thread, 1, 'Read hotel price')
+    previous.progress = [{ id: 'price', label: 'Hotel price', source: { step: 1, kind: 'screen' } }]
+    const resumed = beginThreadRun(thread, { modelConfig: { model: 'B' }, now: 1110 })
+    addStep(thread, 2, 'Review prices')
+    const exportRun = vi.fn()
+    render(<RunLog logs={[]} onClear={vi.fn()} runId={resumed.runId} thread={thread} onExportRun={exportRun} />)
+    fireEvent.click(screen.getByRole('button', { name: /Open source step/ }))
+    expect(screen.getByText('Read hotel price')).toBeTruthy()
+    expect(screen.queryByText('Review prices')).toBeNull()
+    expect(screen.getByRole('article').getAttribute('aria-current')).toBe('location')
+    fireEvent.click(screen.getByRole('button', { name: 'Export this run' }))
+    expect(exportRun).toHaveBeenCalledWith(prior.runId)
+  })
+
+  it('discloses incomplete legacy records and missing sources in Chinese', () => {
+    const thread = createAgentThread('旧任务', { now: 1000 })
+    const step = addStep(thread, 1, '历史步骤')
+    render(
+      <AppProvider value={{ copy: APP_COPY['zh-CN'], locale: 'zh-CN' }}>
+        <RunLog logs={[]} onClear={vi.fn()} runId={`legacy:${step.id}`} thread={thread} sourceStep={4} />
+      </AppProvider>,
+    )
+    expect(screen.getByText('历史步骤')).toBeTruthy()
+    expect(screen.getByText(/旧记录信息不完整/)).toBeTruthy()
+    expect(screen.getByText('本轮截图未保存或已过期。')).toBeTruthy()
+    expect(screen.getByText('此来源步骤已无法查看。')).toBeTruthy()
+    expect(screen.getByText('未记录')).toBeTruthy()
   })
 })

@@ -1,12 +1,16 @@
 import { assertValidBaseUrl } from './baseUrlValidation'
-import { buildChatCompletionPayload, buildFinalResponsePayload } from './openAiPayload'
+import {
+  buildChatCompletionPayload,
+  buildFinalResponsePayload,
+  buildRepairActionRequest,
+} from './openAiPayload'
 import { OpenAiClientError } from './openAiErrors'
 import {
   formatApiError,
-  normalizeTokenUsage,
   readJsonOrUndefined,
+  readStreamingModelText,
 } from './openAiResponse'
-import { buildRepairTask, fetchWithRetry } from './httpRetry'
+import { fetchWithRetry } from './httpRetry'
 import { withModelRequestTimeout } from './modelRequestTimeout'
 import { normalizeBaseUrl } from './openAiClient'
 import type {
@@ -14,6 +18,7 @@ import type {
   ChatMessage,
   CompletionRequest,
   FinalResponseRequest,
+  ModelRequestControls,
   ModelTokenUsage,
   OpenAiClient,
   RepairActionRequest,
@@ -55,12 +60,10 @@ export function createOpenAiResponsesClient(
       | 'baseUrl'
       | 'apiKey'
       | 'stream'
-      | 'signal'
       | 'reasoningEffort'
       | 'openaiReasoningMode'
       | 'openaiReasoningSummary'
-      | 'onUsage'
-    >,
+    > & ModelRequestControls,
     chatPayload: ChatCompletionPayload,
   ) {
     const proxyUrl = options.proxyUrl?.trim()
@@ -104,33 +107,27 @@ export function createOpenAiResponsesClient(
             retryDelaysMs: options.retryDelaysMs ?? DEFAULT_OPENAI_RESPONSES_RETRY_DELAYS_MS,
             signal,
             label: 'OpenAI Responses request',
+            beforeSend: request.beforeSend,
+            onAttempt: request.onAttempt,
+            onUsage: request.onUsage,
           },
         )
 
         if (request.stream) {
           if (!response.ok) {
-            const body = await readJsonOrUndefined(response)
+            const body = await readJsonOrUndefined(response, request.onUsage)
             throw new OpenAiClientError(formatApiError(response.status, body))
           }
-          return readStreamingResponsesText(response, request.onUsage)
+          return readStreamingResponsesText(response, request.onUsage, signal)
         }
 
-        const body = (await readJsonOrUndefined(response)) as ResponsesCreateResponse | undefined
+        const body = (await readJsonOrUndefined(response, request.onUsage)) as ResponsesCreateResponse | undefined
 
         if (!response.ok) {
           throw new OpenAiClientError(formatApiError(response.status, body))
         }
 
-        const text = extractResponsesText(body)
-        const usage = normalizeTokenUsage(
-          typeof body === 'object' && body !== null
-            ? (body as { usage?: unknown }).usage
-            : undefined,
-        )
-        if (usage) {
-          request.onUsage?.(usage)
-        }
-        return text
+        return extractResponsesText(body)
       },
       {
         signal: request.signal,
@@ -140,22 +137,17 @@ export function createOpenAiResponsesClient(
     )
   }
 
+  function completeAction(request: CompletionRequest) {
+    return postResponses(request, buildChatCompletionPayload(request))
+  }
+
   return {
-    completeAction(request: CompletionRequest) {
-      return postResponses(request, buildChatCompletionPayload(request))
-    },
+    completeAction,
     completeFinalResponse(request: FinalResponseRequest) {
       return postResponses(request, buildFinalResponsePayload(request))
     },
     repairAction(request: RepairActionRequest) {
-      return postResponses(
-        { ...request, stream: false },
-        buildChatCompletionPayload({
-          ...request,
-          stream: false,
-          task: buildRepairTask(request),
-        }),
-      )
+      return completeAction(buildRepairActionRequest(request))
     },
   }
 }
@@ -293,27 +285,23 @@ export function extractResponsesText(response: ResponsesCreateResponse | undefin
   if (!response) {
     throw new OpenAiClientError('No assistant content returned by model.')
   }
-  if (response.error?.message) {
-    throw new OpenAiClientError(response.error.message)
-  }
-  if (
-    response.status === 'incomplete' &&
-    response.incomplete_details?.reason === 'max_output_tokens'
-  ) {
-    const partial = collectOutputText(response)
-    if (partial) {
-      return partial
-    }
-    throw new OpenAiClientError(
-      'Model ran out of tokens during reasoning before producing a visible response.',
-    )
-  }
+  checkResponseStatus(response)
 
   const text = collectOutputText(response)
   if (!text) {
     throw new OpenAiClientError('No assistant content returned by model.')
   }
   return text
+}
+
+function checkResponseStatus(response: ResponsesCreateResponse) {
+  if (response.error) throw new OpenAiClientError(response.error.message || 'Model request failed.')
+  if (response.incomplete_details?.reason === 'max_output_tokens') {
+    throw new OpenAiClientError('Model ran out of tokens before completing its response.')
+  }
+  if (response.incomplete_details || (response.status && response.status !== 'completed')) {
+    throw new OpenAiClientError(`Model response was ${response.status || 'incomplete'}.`)
+  }
 }
 
 function collectOutputText(response: ResponsesCreateResponse): string {
@@ -347,83 +335,24 @@ function collectOutputText(response: ResponsesCreateResponse): string {
   return chunks.join('').trim()
 }
 
-export async function readStreamingResponsesText(
+export function readStreamingResponsesText(
   response: Response,
   onUsage?: (usage: ModelTokenUsage) => void,
+  signal?: AbortSignal,
 ): Promise<string> {
-  const body = response.body
-  if (!body) {
-    throw new OpenAiClientError('Model API returned an empty stream.')
-  }
-
-  const reader = body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  let text = ''
-
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) {
-      break
+  type Event = { type?: string; delta?: unknown; response?: ResponsesCreateResponse }
+  return readStreamingModelText<Event>(response, onUsage, (event) => {
+    const result = event.response
+    const terminal = event.type === 'response.completed'
+    if (result && (terminal || (result.status !== 'in_progress' && result.status !== 'queued'))) {
+      checkResponseStatus(result)
     }
-    buffer += decoder.decode(value, { stream: true })
-    const parts = buffer.split(/\r?\n\r?\n/)
-    buffer = parts.pop() ?? ''
-    for (const part of parts) {
-      text += parseResponsesSsePart(part, onUsage)
+    if (event.type === 'response.incomplete' || event.type === 'response.cancelled') {
+      throw new OpenAiClientError('Model did not complete its response.')
     }
-  }
-  if (buffer.trim()) {
-    text += parseResponsesSsePart(buffer, onUsage)
-  }
-
-  const trimmed = text.trim()
-  if (!trimmed) {
-    throw new OpenAiClientError('No assistant content returned by model.')
-  }
-  return trimmed
-}
-
-function parseResponsesSsePart(
-  part: string,
-  onUsage?: (usage: ModelTokenUsage) => void,
-): string {
-  let text = ''
-  const lines = part.split(/\r?\n/)
-  for (const line of lines) {
-    if (!line.startsWith('data:')) {
-      continue
-    }
-    const data = line.slice(5).trim()
-    if (!data || data === '[DONE]') {
-      continue
-    }
-    try {
-      const event = JSON.parse(data) as {
-        type?: string
-        delta?: string
-        text?: string
-        usage?: unknown
-        response?: { usage?: unknown }
-      }
-      const usage = normalizeTokenUsage(event.response?.usage ?? event.usage)
-      if (usage) {
-        onUsage?.(usage)
-      }
-      if (
-        event.type === 'response.output_text.delta' &&
-        typeof event.delta === 'string'
-      ) {
-        text += event.delta
-        continue
-      }
-      // Some gateways may still emit chat-completions style chunks.
-      if (typeof event.delta === 'string' && event.type?.includes('delta')) {
-        text += event.delta
-      }
-    } catch {
-      // Ignore malformed keepalive events.
-    }
-  }
-  return text
+    if (terminal) return { terminal, fullText: result && (collectOutputText(result) || undefined) }
+    // Reasoning and tool-call deltas are not user-visible assistant text.
+    const visible = event.type === 'response.output_text.delta' || event.type === 'delta'
+    return { text: visible && typeof event.delta === 'string' ? event.delta : '' }
+  }, signal)
 }

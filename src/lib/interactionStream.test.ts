@@ -4,9 +4,11 @@ import type { AgentAction } from './actionTypes'
 import {
   createAgentThread,
   recordThreadTurnExecution,
+  recordThreadUserMessage,
   startThreadTurn,
 } from './agentThread'
 import { buildInteractionStream } from './interactionStream'
+import { createMemoryThreadStore } from './threadStore'
 
 const screenshot: DeviceScreenshot = {
   bytes: new Uint8Array([1, 2, 3]),
@@ -15,6 +17,49 @@ const screenshot: DeviceScreenshot = {
 }
 
 describe('interaction stream', () => {
+  it('keeps earlier requests, steps and answers in order after event retention trims the prefix', async () => {
+    const thread = createAgentThread('')
+    for (let index = 0; index < 55; index += 1) {
+      const task = `Task ${index}`
+      recordThreadUserMessage(thread, task)
+      const actions: AgentAction[] = [
+        { action: 'wait', ms: 100 },
+        { action: 'done', summary: `Answer ${index}` },
+      ]
+      for (const action of actions) {
+        const turn = startThreadTurn(thread, {
+          index: thread.turns.length + 1,
+          task,
+          latestUserMessage: task,
+          promptContext: '',
+          modelOutput: '',
+          action,
+          executionAction: action,
+          preview: action.action,
+          deviceSnapshot: { currentApp: 'Settings', deviceState: { app: 'Settings' } },
+          timing: { captureMs: 1, currentAppMs: 2, modelMs: 3, parseMs: 4, totalMs: 10 },
+        })
+        recordThreadTurnExecution(thread, turn.id, {
+          executionResult: action.action === 'wait' ? 'Waited' : undefined,
+          success: true,
+        })
+      }
+    }
+    const expected = buildInteractionStream(thread).map((item) => item.id)
+    const restored = await createMemoryThreadStore([thread]).loadLatest()
+    expect(restored!.events.length).toBeLessThan(thread.events.length)
+    expect(buildInteractionStream(restored!).map((item) => item.id)).toEqual(expected)
+  })
+
+  it('leaves a standalone observation after the user message that preceded it', () => {
+    const thread = createAgentThread('Open Settings')
+    thread.messages.push({ id: 'observation', role: 'observation', content: 'Ready' })
+    expect(buildInteractionStream(thread).map(({ id }) => id)).toEqual([
+      `message-${thread.messages[0].id}`,
+      'message-observation',
+    ])
+  })
+
   it('groups agent turns with their execution results instead of duplicated observations', () => {
     const thread = createAgentThread('Open Settings', { id: 'thread-stream', now: 1000 })
     const tapAction: AgentAction = { action: 'tap', x: 100, y: 200, reason: 'open Wi-Fi' }

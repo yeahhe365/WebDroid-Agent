@@ -1,39 +1,35 @@
-/* ════════════════════════════════════════════════════════════
-   WebDroid Agent — "Studio" Design System
-   Linear/Vercel-inspired: neutral surfaces, single accent,
-   hairline borders, minimal shadows, flat panels.
-   ════════════════════════════════════════════════════════════ */
-
+/* WebDroid design tokens.  Action blue and success green have separate roles. */
 :root {
-  /* ── Type Families ── */
-  --sans:
-    "Inter", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --mono:
-    "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
-
-  /* ── Font Weights ── */
+  color-scheme: light;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-mono: var(--mono);
   --font-weight-normal: 400;
   --font-weight-medium: 500;
   --font-weight-semibold: 600;
   --font-weight-bold: 700;
-
-  /* ── Line Heights ── */
   --leading-none: 1;
   --leading-tight: 1.2;
   --leading-snug: 1.35;
   --leading-normal: 1.5;
   --leading-relaxed: 1.6;
+  --text-2xs: 12px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 18px;
+  --text-2xl: 22px;
+  --text-3xl: 28px;
 
-  /* ── Radius Scale — restrained, professional ── */
   --radius-xs: 4px;
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 10px;
-  --radius-2xl: 12px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-2xl: 18px;
   --radius-full: 999px;
-
-  /* ── Spacing Scale ── */
   --space-0-5: 2px;
   --space-1: 4px;
   --space-1-5: 6px;
@@ -49,7 +45,6 @@
   --space-9: 48px;
   --space-10: 64px;
 
-  /* ── Layering — one place to reason about overlays ── */
   --z-topbar: 40;
   --z-drawer: 60;
   --z-settings: 65;
@@ -58,477 +53,125 @@
   --z-confirm: 90;
   --z-toast: 100;
 
-  /* ── Transition Durations ── */
-  --duration-fast: 120ms;
-  --duration-normal: 200ms;
-  --duration-moderate: 300ms;
+  --duration-fast: 130ms;
+  --duration-normal: 190ms;
+  --duration-moderate: 280ms;
   --duration-slow: 400ms;
   --duration-slower: 550ms;
+  --ease-productive: cubic-bezier(.2, .65, .35, 1);
+  --ease-spring: cubic-bezier(.34, 1.3, .64, 1);
+  --ease-out-expo: cubic-bezier(.19, 1, .22, 1);
+  --ease-snap: cubic-bezier(.2, 0, 0, 1);
 
-  /* ── Font Size Scale ── */
-  --text-2xs: 12px;
-  --text-xs: 12px;
-  --text-sm: 13px;
-  --text-base: 13px;
-  --text-md: 14px;
-  --text-lg: 16px;
-  --text-xl: 18px;
-  --text-2xl: 22px;
-  --text-3xl: 28px;
-
-  /* ════════════════════════════════════════════
-     CORE PALETTE — Single Indigo Accent
-     ════════════════════════════════════════════ */
-
-  /* Accent — Indigo-violet (single brand color) */
-  --accent: #5b5bd6;
-  --accent-hover: #4f51c9;
-  --accent-soft: #f4f4fb;
-  --accent-soft-border: #e2e2f6;
-  --accent-soft-text: #4338ca;
-
-  /* Primary — restrained green (success semantics only) */
-  --primary: #15803d;
-  --primary-hover: #166534;
-  --primary-muted: #86efac;
-  --primary-soft: #f0fdf4;
-
-  /* Danger — restrained red */
-  --danger: #c81e1e;
-  --danger-bg: #fef2f2;
-  --danger-border: #fecaca;
-
-  /* Warn — amber (AA contrast on amber-50 bg) */
-  --warn: #b45309;
-  --warn-bg: #fffbeb;
-  --warn-border: #fde68a;
-
-  /* ════════════════════════════════════════════
-     SURFACES — Solid, layered by hairline borders
-     ════════════════════════════════════════════ */
-
-  /* Page — light neutral */
-  --page-bg: #fafafa;
-
-  /* Panels — solid white */
-  --panel-bg: #ffffff;
-  --panel-bg-elevated: #ffffff;
-  --panel-bg-solid: #ffffff;
-
-  /* Muted surfaces */
-  --surface-muted: #f4f4f5;
-  --surface-muted-border: #e4e4e7;
-  --subtle-bg: #fafafa;
-
-  /* Form fields */
-  --field-bg: #ffffff;
-  --field-bg-inset: #f4f4f5;
-
-  /* ════════════════════════════════════════════
-     BORDERS — Neutral hairlines (not blue-tinted)
-     ════════════════════════════════════════════ */
-
-  --border: #e4e4e7;
-  --border-strong: #d4d4d8;
-  --border-subtle: #ececef;
-
-  /* ════════════════════════════════════════════
-     TEXT — Neutral hierarchy, AA-compliant
-     ════════════════════════════════════════════ */
-
-  --text: #18181b;
-  --text-muted: #52525b;
-  --text-soft: #686870;
-  --text-secondary: #3f3f46;
-  --on-primary: #ffffff;
-  /* Disabled primary buttons use the pale --primary-muted fill, which white text
-     all but disappears against (1.4:1). */
+  --accent: light-dark(#245cec, #90b1ff);
+  --accent-hover: light-dark(#184ccc, #aec6ff);
+  --accent-soft: light-dark(#edf3ff, #212e4c);
+  --accent-soft-border: light-dark(#c7d9ff, #34496e);
+  --accent-soft-text: light-dark(#2054ce, #abc6ff);
+  --brand-fill: light-dark(#265af0, #315fdd);
+  --brand-hover: light-dark(#194ed8, #2d58c5);
+  --on-brand: white;
+  --primary: light-dark(#087856, #5be1b8);
+  --primary-hover: light-dark(#08674d, #83f6d2);
+  --primary-muted: light-dark(#d7f2e7, #69c3a9);
+  --primary-soft: light-dark(#e3f8f0, #143d37);
+  --on-primary: light-dark(white, #0a0a0a);
   --on-primary-muted: #14532d;
+  --danger: light-dark(#c62e43, #ff879c);
+  --danger-bg: light-dark(#fff0f3, #3b212e);
+  --danger-border: light-dark(#ffced6, #6d3341);
+  --warn: light-dark(#995608, #ffc776);
+  --warn-bg: light-dark(#fff7e7, #382c1d);
+  --warn-border: light-dark(#f7dfaf, #68502c);
 
-  /* ════════════════════════════════════════════
-     SHADOWS — Minimal, neutral. Depth via borders.
-     ════════════════════════════════════════════ */
+  --page-bg: light-dark(#f6f7f9, #101115);
+  --panel-bg: light-dark(#fff, #191b20);
+  --panel-bg-elevated: light-dark(#fff, #21242b);
+  --panel-bg-solid: var(--panel-bg);
+  --surface-muted: light-dark(#f1f3f6, #252830);
+  --surface-muted-border: var(--border);
+  --subtle-bg: light-dark(#f8f9fb, #1e2026);
+  --field-bg: light-dark(#fff, #141519);
+  --field-bg-inset: var(--subtle-bg);
+  --border: light-dark(#e0e3ea, #31343b);
+  --border-strong: light-dark(#cdd2dd, #464a55);
+  --border-subtle: light-dark(#edeff3, #292c34);
+  --text: light-dark(#171a24, #f4f5f8);
+  --text-secondary: light-dark(#383f50, #d9dce5);
+  --text-muted: light-dark(#545d70, #b0b6c4);
+  --text-soft: light-dark(#616b7d, #a1a9bb);
+  --button-bg: var(--subtle-bg);
+  --button-bg-hover: light-dark(#e9ecf2, #30343c);
+  --focus-ring: color-mix(in srgb, var(--accent) 22%, transparent);
+  --glow-accent: 0 0 0 3px var(--focus-ring);
+  --glow-warn: 0 0 0 3px color-mix(in srgb, var(--warn) 25%, transparent);
 
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.04);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
-  --shadow: 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
-  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04);
-  --shadow-panel: 0 1px 3px rgba(0, 0, 0, 0.04);
-  --shadow-strong: 0 4px 16px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.04);
-  --shadow-elevated: 0 12px 40px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.06);
-
-  /* Flat accent shadows (no colored glow) */
-  --shadow-accent-sm: 0 1px 2px rgba(0, 0, 0, 0.06);
-  --shadow-accent: 0 1px 3px rgba(0, 0, 0, 0.08);
-  --shadow-primary-sm: 0 1px 2px rgba(0, 0, 0, 0.06);
-  --shadow-primary: 0 1px 3px rgba(0, 0, 0, 0.08);
-
-  /* ════════════════════════════════════════════
-     FOCUS RINGS — accent-tinted, accessible
-     ════════════════════════════════════════════ */
-
-  --glow-accent: 0 0 0 2px rgba(91, 91, 214, 0.35);
-  --glow-primary: 0 0 0 2px rgba(22, 163, 74, 0.30);
-  --glow-danger: 0 0 0 2px rgba(220, 38, 38, 0.30);
-  --glow-warn: 0 0 0 2px rgba(180, 83, 9, 0.30);
-
-  /* ════════════════════════════════════════════
-     FILLS — Flat solids (gradients neutralized)
-     ════════════════════════════════════════════ */
-
-  --gradient-accent: var(--accent);
+  --shadow-ink: light-dark(#1e2944, #000);
+  --shade: color-mix(in srgb, var(--shadow-ink) 7%, transparent);
+  --shade-deep: color-mix(in srgb, var(--shadow-ink) 15%, transparent);
+  --shadow-xs: 0 1px 2px var(--shade);
+  --shadow-sm: 0 2px 5px var(--shade);
+  --shadow-md: 0 4px 16px var(--shade), var(--shadow-xs);
+  --shadow-panel: 0 3px 8px color-mix(in srgb, var(--shadow-ink) 3%, transparent);
+  --shadow-elevated: 0 18px 60px var(--shade-deep), 0 2px 10px var(--shade);
+  --shadow-accent-sm: 0 2px 5px #1f54d525;
+  --shadow-accent: 0 5px 14px #2259df30;
+  --gradient-brand: var(--brand-fill);
   --gradient-primary: var(--primary);
-  --gradient-brand: var(--accent);
   --gradient-danger: var(--danger);
-  --gradient-surface: #ffffff;
-
-  /* Page background — flat, no aurora */
-  --gradient-page: none;
-
-  /* ════════════════════════════════════════════
-     STATUS
-     ════════════════════════════════════════════ */
-
-  --status-bg: #f4f4f5;
-  --status-ok-bg: #f0fdf4;
-  --status-ok-border: rgba(22, 163, 74, 0.2);
-  --status-ok-text: #15803d;
-  --status-text: #52525b;
-
-  /* ════════════════════════════════════════════
-     INTERACTIVE
-     ════════════════════════════════════════════ */
-
-  --button-bg: #f4f4f5;
-  --button-bg-hover: #e4e4e7;
-  --focus-ring: rgba(91, 91, 214, 0.40);
-
-  /* ════════════════════════════════════════════
-     TAP MARKERS (overlay on mirrored phone screen)
-     ════════════════════════════════════════════ */
-
+  --status-bg: var(--surface-muted);
+  --status-ok-bg: var(--primary-soft);
+  --status-ok-border: color-mix(in srgb, var(--primary) 18%, transparent);
+  --status-ok-text: var(--primary);
+  --status-text: var(--text-muted);
   --tap-color: #f59e0b;
   --tap-long-press: #f43f5e;
-  --tap-double: var(--accent);
   --swipe-color: #f59e0b;
-
-  /* ════════════════════════════════════════════
-     DEVICE / PHONE
-     ════════════════════════════════════════════ */
-
-  --phone-shell: #1a1a1a;
-  --phone-screen: #0a0a0a;
-  --overlay: rgba(0, 0, 0, 0.55);
-  --modal-text: #fafafa;
-  --grid-line: rgba(0, 0, 0, 0.04);
-  --chrome-bg: #ffffff;
-
-  /* ════════════════════════════════════════════
-     EASING
-     ════════════════════════════════════════════ */
-
-  --ease-productive: cubic-bezier(0.4, 0, 0.2, 1);
-  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
-  --ease-out-expo: cubic-bezier(0.19, 1, 0.22, 1);
-  --ease-snap: cubic-bezier(0.2, 0, 0, 1);
-
-  /* ════════════════════════════════════════════ */
+  --phone-shell: #141c2a;
+  --phone-screen: #070b11;
+  --overlay: light-dark(#1117226b, #06070aaa);
+  --modal-text: #fff;
+  --grid-line: light-dark(#9eaac34a, #64718c60);
+  --chrome-bg: var(--panel-bg);
 
   color: var(--text);
   background: var(--page-bg);
-  background-image: var(--gradient-page);
-  background-attachment: fixed;
-  color-scheme: light;
   font: 15px/1.5 var(--sans);
   font-synthesis: none;
-  letter-spacing: -0.011em;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* ════════════════════════════════════════════════════════════
-   DARK MODE — Studio Dark
-   ════════════════════════════════════════════════════════════ */
-
-:root[data-theme='dark'],
-:root[data-system-theme='dark'] {
-  /* Accent — luminous indigo */
-  --accent: #818cf8;
-  --accent-hover: #a5b4fc;
-  --accent-soft: rgba(129, 140, 248, 0.1);
-  --accent-soft-border: rgba(129, 140, 248, 0.25);
-  --accent-soft-text: #a5b4fc;
-
-  /* Primary — emerald */
-  --primary: #4ade80;
-  --primary-hover: #86efac;
-  --primary-muted: #22c55e;
-  --primary-soft: rgba(74, 222, 128, 0.1);
-  --on-primary: #0a0a0a;
-  --on-primary-muted: #0a0a0a;
-
-  /* Danger — rose */
-  --danger: #f87171;
-  --danger-bg: rgba(248, 113, 113, 0.1);
-  --danger-border: rgba(248, 113, 113, 0.25);
-
-  /* Warn — amber */
-  --warn: #fbbf24;
-  --warn-bg: rgba(251, 191, 36, 0.1);
-  --warn-border: rgba(251, 191, 36, 0.25);
-
-  /* Surfaces — near-black, layered */
-  --page-bg: #0a0a0a;
-  --panel-bg: #111111;
-  --panel-bg-elevated: #161616;
-  --panel-bg-solid: #161616;
-  --surface-muted: #1a1a1a;
-  --surface-muted-border: #262626;
-  --subtle-bg: #161616;
-  --field-bg: #161616;
-  --field-bg-inset: #0f0f0f;
-
-  /* Borders — neutral hairlines */
-  --border: #262626;
-  --border-strong: #333333;
-  --border-subtle: #1f1f1f;
-
-  /* Text — bright, clean */
-  --text: #fafafa;
-  --text-muted: #a1a1aa;
-  --text-soft: #8b8b93;
-  --text-secondary: #d4d4d8;
-
-  /* Shadows — deeper on dark */
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow: 0 1px 3px rgba(0, 0, 0, 0.4), 0 1px 2px rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.3);
-  --shadow-panel: 0 1px 3px rgba(0, 0, 0, 0.3);
-  --shadow-strong: 0 4px 16px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.3);
-  --shadow-elevated: 0 12px 40px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.4);
-
-  /* Flat accent shadows */
-  --shadow-accent-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-accent: 0 1px 3px rgba(0, 0, 0, 0.5);
-  --shadow-primary-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-primary: 0 1px 3px rgba(0, 0, 0, 0.5);
-
-  /* Focus rings */
-  --glow-accent: 0 0 0 2px rgba(129, 140, 248, 0.45);
-  --glow-primary: 0 0 0 2px rgba(74, 222, 128, 0.4);
-  --glow-danger: 0 0 0 2px rgba(248, 113, 113, 0.4);
-  --glow-warn: 0 0 0 2px rgba(251, 191, 36, 0.4);
-
-  /* Fills — flat */
-  --gradient-accent: var(--accent);
-  --gradient-primary: var(--primary);
-  --gradient-brand: var(--accent);
-  --gradient-danger: var(--danger);
-  --gradient-surface: #111111;
-  --gradient-page: none;
-
-  /* Status */
-  --status-bg: #1a1a1a;
-  --status-ok-bg: rgba(74, 222, 128, 0.1);
-  --status-ok-border: rgba(74, 222, 128, 0.25);
-  --status-ok-text: #4ade80;
-  --status-text: #a1a1aa;
-
-  /* Interactive */
-  --button-bg: #1a1a1a;
-  --button-bg-hover: #262626;
-  --focus-ring: rgba(129, 140, 248, 0.45);
-
-  /* Device */
-  --phone-shell: #0a0a0a;
-  --phone-screen: #000000;
-  --overlay: rgba(0, 0, 0, 0.75);
-  --grid-line: rgba(255, 255, 255, 0.04);
-  --chrome-bg: rgba(17, 17, 17, 0.9);
-
+:root[data-theme='dark'], :root[data-system-theme='dark'] {
   color-scheme: dark;
-}
-
-/* ════════════════════════════════════════════════════════════
-   SYSTEM DARK MODE (auto)
-   ════════════════════════════════════════════════════════════ */
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']):not([data-theme='dark']) {
-    --accent: #818cf8;
-    --accent-hover: #a5b4fc;
-    --accent-soft: rgba(129, 140, 248, 0.1);
-    --accent-soft-border: rgba(129, 140, 248, 0.25);
-    --accent-soft-text: #a5b4fc;
-
-    --primary: #4ade80;
-    --primary-hover: #86efac;
-    --primary-muted: #22c55e;
-    --primary-soft: rgba(74, 222, 128, 0.1);
-    --on-primary: #0a0a0a;
   --on-primary-muted: #0a0a0a;
-
-    --danger: #f87171;
-    --danger-bg: rgba(248, 113, 113, 0.1);
-    --danger-border: rgba(248, 113, 113, 0.25);
-
-    --warn: #fbbf24;
-    --warn-bg: rgba(251, 191, 36, 0.1);
-    --warn-border: rgba(251, 191, 36, 0.25);
-
-    --page-bg: #0a0a0a;
-    --panel-bg: #111111;
-    --panel-bg-elevated: #161616;
-    --panel-bg-solid: #161616;
-    --surface-muted: #1a1a1a;
-    --surface-muted-border: #262626;
-    --subtle-bg: #161616;
-    --field-bg: #161616;
-    --field-bg-inset: #0f0f0f;
-
-    --border: #262626;
-    --border-strong: #333333;
-    --border-subtle: #1f1f1f;
-
-    --text: #fafafa;
-    --text-muted: #a1a1aa;
-    --text-soft: #8b8b93;
-    --text-secondary: #d4d4d8;
-
-    --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-    --shadow: 0 1px 3px rgba(0, 0, 0, 0.4), 0 1px 2px rgba(0, 0, 0, 0.3);
-    --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.3);
-    --shadow-panel: 0 1px 3px rgba(0, 0, 0, 0.3);
-    --shadow-strong: 0 4px 16px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.3);
-    --shadow-elevated: 0 12px 40px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.4);
-
-    --shadow-accent-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-    --shadow-accent: 0 1px 3px rgba(0, 0, 0, 0.5);
-    --shadow-primary-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-    --shadow-primary: 0 1px 3px rgba(0, 0, 0, 0.5);
-
-    --glow-accent: 0 0 0 2px rgba(129, 140, 248, 0.45);
-    --glow-primary: 0 0 0 2px rgba(74, 222, 128, 0.4);
-    --glow-danger: 0 0 0 2px rgba(248, 113, 113, 0.4);
-    --glow-warn: 0 0 0 2px rgba(251, 191, 36, 0.4);
-
-    --gradient-accent: var(--accent);
-    --gradient-primary: var(--primary);
-    --gradient-brand: var(--accent);
-    --gradient-danger: var(--danger);
-    --gradient-surface: #111111;
-    --gradient-page: none;
-
-    --status-bg: #1a1a1a;
-    --status-ok-bg: rgba(74, 222, 128, 0.1);
-    --status-ok-border: rgba(74, 222, 128, 0.25);
-    --status-ok-text: #4ade80;
-    --status-text: #a1a1aa;
-
-    --button-bg: #1a1a1a;
-    --button-bg-hover: #262626;
-    --focus-ring: rgba(129, 140, 248, 0.45);
-
-    --phone-shell: #0a0a0a;
-    --phone-screen: #000000;
-    --overlay: rgba(0, 0, 0, 0.75);
-    --grid-line: rgba(255, 255, 255, 0.04);
-    --chrome-bg: rgba(17, 17, 17, 0.9);
-
-    color-scheme: dark;
-  }
-}
-
-/* ════════════════════════════════════════════════════════════
-   BASE ELEMENTS
-   ════════════════════════════════════════════════════════════ */
-
-* {
-  box-sizing: border-box;
-}
-
-body {
-  background: var(--page-bg);
-  background-image: var(--gradient-page);
-  background-attachment: fixed;
-  margin: 0;
-  min-width: 320px;
-}
-
-#root {
-  min-height: 100vh;
-}
-
-/* Lucide icons — refined 1.5 stroke (Linear/Vercel style) */
-svg.lucide {
-  stroke-width: 1.5;
-}
-
-/* <details> content must be hidden when closed.
-   Author `display` (grid/flex) on <details> can break the native
-   closed-content hiding, leaking collapsed content into layout/tab-order. */
-details:not([open]) > :not(summary) {
-  display: none;
-}
-
-::selection {
-  background: rgba(91, 91, 214, 0.18);
-  color: var(--text);
-}
-
-/* Custom scrollbar — thin, neutral */
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: rgba(0, 0, 0, 0.15);
-  border-radius: var(--radius-full);
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 0, 0, 0.28);
-}
-
-:root[data-theme='dark']::-webkit-scrollbar-thumb,
-:root[data-system-theme='dark']::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.14);
-}
-
-:root[data-theme='dark']::-webkit-scrollbar-thumb:hover,
-:root[data-system-theme='dark']::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.26);
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']):not([data-theme='dark'])::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.14);
-  }
-  :root:not([data-theme='light']):not([data-theme='dark'])::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.26);
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --on-primary-muted: #0a0a0a;
   }
 }
 
-/* ════════════════════════════════════════════════════════════
-   GLOBAL REDUCED MOTION — disable animations for accessibility
-   ════════════════════════════════════════════════════════════ */
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; }
+#root { min-height: 100vh; }
+svg.lucide { stroke-width: 1.8; flex-shrink: 0; }
+details:not([open]) > :not(summary) { display: none; }
+::selection { background: var(--focus-ring); color: var(--text); }
+:where(a, summary, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-full); }
+::-webkit-scrollbar-thumb:hover { background: var(--text-soft); }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
+  *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
 }
-

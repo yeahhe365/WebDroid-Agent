@@ -11,6 +11,8 @@ function messageForCode(code: DeviceBackendErrorCode, copy: AppCopy): string {
   switch (code) {
     case 'webusb-unavailable':
       return copy.deviceErrorWebusbUnavailable
+    case 'device-already-connected':
+      return copy.deviceAlreadyConnected
     case 'no-device-selected':
       return copy.deviceErrorNoDeviceSelected
     case 'device-not-connected':

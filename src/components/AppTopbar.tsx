@@ -2,6 +2,9 @@ import {
   BookOpen,
   CheckCircle2,
   LoaderCircle,
+  LayoutGrid,
+  Moon,
+  Sun,
   Pause,
   ScrollText,
   Settings as SettingsIcon,
@@ -12,6 +15,9 @@ import { useAppCopy } from './AppContext'
 import { Button, IconButton } from './primitives'
 
 type AppTopbarProps = {
+  toolsLabel?: string
+  onTools?: () => void
+  toolsOpen?: boolean
   deviceConnected: boolean
   hasModelConfig: boolean
   isAgentRunning?: boolean
@@ -25,15 +31,19 @@ type AppTopbarProps = {
   onOpenConfig: () => void
   onOpenInspect: () => void
   onOpenSettings: () => void
+  onToggleTheme?: () => void
+  onReopenSetup?: () => void
   onReadinessClick?: () => void
   onPauseRun?: () => void
   onStopRun?: () => void
   /** A pause has been requested; the in-flight step still has to finish. */
   runPausing?: boolean
+  runStopping?: boolean
   onToggleTutorial: () => void
 }
 
 export function AppTopbar({
+  toolsLabel, onTools, toolsOpen,
   deviceConnected,
   hasModelConfig,
   isAgentRunning = false,
@@ -47,10 +57,13 @@ export function AppTopbar({
   onOpenConfig,
   onOpenInspect,
   onOpenSettings,
+  onToggleTheme,
+  onReopenSetup,
   onReadinessClick,
   onPauseRun,
   onStopRun,
   runPausing = false,
+  runStopping = false,
   onToggleTutorial,
 }: AppTopbarProps) {
   const copy = useAppCopy()
@@ -75,25 +88,28 @@ export function AppTopbar({
         <img
           alt="WebDroid Agent logo"
           className="app-logo"
-          src="/webdroid-agent-logo-128.png"
+          src="/webdroid-agent-logo.svg"
         />
         <div className="topbar-brand-copy">
-          <h1>WebDroid Agent</h1>
-          <span className="topbar-product-tag">{copy.operatorConsoleTag}</span>
+          <h1 aria-label="WebDroid Agent">WebDroid<span> Agent</span></h1>
+          {onReopenSetup && (
+            <button type="button" className="brand-setup-link" onClick={onReopenSetup} aria-label={copy.setupQuickStart} title={copy.reopenSetup} />
+          )}
         </div>
+        <span className="topbar-product-tag">v{__APP_VERSION__}</span>
       </div>
 
       <div className="command-center" aria-label={copy.readinessStatus}>
         {isAgentRunning ? (
           <div className="run-strip" role="status">
             <LoaderCircle size={15} className="spin" aria-hidden="true" />
-            <span className="run-strip-label">{runPausing ? copy.pauseRunPending : runningLabel}</span>
+            <span className="run-strip-label">{runStopping ? copy.stopRunPending : runPausing ? copy.pauseRunPending : runningLabel}</span>
             {onPauseRun ? (
               <Button
                 variant="secondary"
                 size="sm"
                 className="run-strip-pause"
-                disabled={runPausing}
+                disabled={runPausing || runStopping}
                 title={runPausing ? copy.pauseRunPendingHint : undefined}
                 aria-label={runPausing ? copy.pauseRunPending : copy.pauseRun}
                 onClick={onPauseRun}
@@ -111,11 +127,12 @@ export function AppTopbar({
                 variant="danger"
                 size="sm"
                 className="run-strip-stop"
-                aria-label={copy.stopRun}
+                disabled={runStopping}
+                aria-label={runStopping ? copy.stopRunPending : copy.stopRun}
                 onClick={onStopRun}
               >
                 <IconStop size={12} />
-                <span>{copy.stopRun}</span>
+                <span>{runStopping ? copy.stopRunPending : copy.stopRun}</span>
               </Button>
             ) : null}
           </div>
@@ -137,22 +154,22 @@ export function AppTopbar({
         ) : onReadinessClick ? (
           <button
             type="button"
-            className="status warn readiness-pill readiness-action"
+            className="status readiness-pill readiness-action"
             title={readinessLabel}
             onClick={onReadinessClick}
           >
             <span className="status-label">{readinessLabel}</span>
           </button>
-        ) : (
-          <span className="status warn readiness-pill" title={readinessLabel}>
-            <span className="status-label">{readinessLabel}</span>
-          </span>
-        )}
+        ) : null}
       </div>
 
       <div className="topbar-actions">
-        <IconButton
-          size="md"
+        {onTools && <Button variant="ghost" className="studio-trigger" aria-label={toolsLabel} title={toolsLabel}
+          aria-haspopup="dialog" aria-expanded={toolsOpen} onClick={onTools}>
+          <LayoutGrid size={18} aria-hidden="true"/><span className="topbar-button-label">{toolsLabel}</span>
+        </Button>}
+        <Button
+          variant="ghost"
           aria-expanded={isInspectOpen}
           aria-haspopup="dialog"
           aria-label={isInspectOpen ? copy.closeInspect : copy.openInspect}
@@ -160,31 +177,40 @@ export function AppTopbar({
           onClick={onOpenInspect}
           className={isInspectOpen ? 'topbar-icon active' : 'topbar-icon'}
         >
-          <ScrollText size={16} />
-        </IconButton>
-        <IconButton
-          size="md"
+          <ScrollText size={18} aria-hidden="true" />
+          <span className="topbar-button-label">{copy.runLog}</span>
+        </Button>
+        <Button
+          variant="ghost"
           aria-expanded={isConfigOpen}
           aria-haspopup="dialog"
           aria-label={isConfigOpen ? copy.closeConfigurationPanel : copy.openConfigurationPanel}
           title={copy.configurationPanel}
           onClick={onOpenConfig}
-          className={isConfigOpen ? 'topbar-icon active' : 'topbar-icon'}
+          className={isConfigOpen ? 'topbar-icon topbar-config active' : 'topbar-icon topbar-config'}
         >
-          <SlidersHorizontal size={16} />
-        </IconButton>
+          <SlidersHorizontal size={18} aria-hidden="true" />
+          <span className="topbar-button-label">{copy.configurationPanel}</span>
+        </Button>
         <Button
           variant={isTutorialOpen ? 'secondary' : 'ghost'}
-          size="sm"
+          title={copy.tutorial}
           aria-controls="tutorial-panel"
           aria-expanded={isTutorialOpen}
           aria-label={tutorialButtonLabel}
           onClick={onToggleTutorial}
           className="topbar-tutorial topbar-button"
         >
-          <BookOpen size={16} />
+          <BookOpen size={18} aria-hidden="true" />
           <span className="topbar-button-label">{copy.tutorial}</span>
         </Button>
+        <span className="topbar-divider" aria-hidden="true" />
+        {onToggleTheme && (
+          <IconButton className="theme-switch" title={copy.toggleAppearance} aria-label={copy.toggleAppearance} onClick={onToggleTheme}>
+            <Moon size={19} aria-hidden="true" />
+            <Sun size={19} aria-hidden="true" />
+          </IconButton>
+        )}
         <IconButton
           size="md"
           aria-expanded={isSettingsOpen}
@@ -194,7 +220,7 @@ export function AppTopbar({
           onClick={onOpenSettings}
           className="settings-button"
         >
-          <SettingsIcon size={16} />
+          <SettingsIcon size={19} aria-hidden="true" />
         </IconButton>
       </div>
     </header>

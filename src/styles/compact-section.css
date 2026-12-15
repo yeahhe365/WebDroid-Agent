@@ -1,9 +1,7 @@
 .compact-section {
-  background: var(--surface-muted);
+  background: var(--subtle-bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  display: grid;
-  gap: var(--space-4);
   overflow: hidden;
   padding: 0;
   scroll-margin: var(--space-5);
@@ -20,12 +18,12 @@
   display: grid;
   font-size: var(--text-base);
   font-weight: var(--font-weight-semibold);
-  gap: var(--space-4);
-  grid-template-columns: 4px minmax(0, 1fr) 18px;
+  gap: var(--space-2);
+  grid-template-columns: auto minmax(0, 1fr) 18px;
   list-style: none;
   min-height: 40px;
   outline: none;
-  padding: var(--space-4) var(--space-5);
+  padding: var(--space-3);
   transition:
     background var(--duration-fast) var(--ease-productive),
     color var(--duration-fast) var(--ease-productive);
@@ -40,13 +38,19 @@
 }
 
 .compact-section > summary::before {
-  background: var(--gradient-brand);
-  border-radius: var(--radius-full);
-  content: "";
-  height: 18px;
-  opacity: 0.85;
-  transition: opacity var(--duration-normal) var(--ease-productive), height var(--duration-normal) var(--ease-spring);
-  width: 4px;
+  background: var(--accent);
+  border-radius: 2px;
+  content: '';
+  height: 6px;
+  width: 6px;
+}
+
+.home-device-doctor-results > summary::before {
+  content: none;
+}
+
+.home-device-doctor-results > summary {
+  grid-template-columns: minmax(0, 1fr) 18px;
 }
 
 .compact-section > summary::after {
@@ -64,12 +68,7 @@
 }
 
 .compact-section > summary:hover {
-  background: var(--button-bg-hover);
-}
-
-.compact-section > summary:hover::before {
-  opacity: 1;
-  height: 22px;
+  background: var(--accent-soft);
 }
 
 .compact-section > summary:focus-visible {
@@ -78,20 +77,13 @@
 }
 
 .compact-section[open] {
-  padding-bottom: var(--space-4);
   background: var(--panel-bg);
-  border-color: var(--border-strong);
-  box-shadow: var(--shadow-panel);
 }
 
 .compact-section[open] > summary {
+  background: var(--subtle-bg);
   border-bottom: 1px solid var(--border);
   color: var(--accent-soft-text);
-}
-
-.compact-section[open] > summary::before {
-  opacity: 1;
-  height: 22px;
 }
 
 .compact-section[open] > summary::after {
@@ -100,7 +92,7 @@
 }
 
 .compact-section > :not(summary) {
-  margin: 0 var(--space-4);
+  margin: var(--space-3);
 }
 
 .compact-section .installed-app-panel,

@@ -12,8 +12,9 @@ export function useConfigTargetScroll(
       return
     }
 
-    const timeoutId = window.setTimeout(() => {
+    const scrollToTarget = () => {
       const element = document.getElementById(CONFIG_TARGET_IDS[configTarget])
+      if (!element) return false
       const details =
         element instanceof HTMLDetailsElement
           ? element
@@ -25,9 +26,18 @@ export function useConfigTargetScroll(
         element.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
       }
       setConfigTarget(null)
-    }, 0)
+      return true
+    }
 
-    return () => window.clearTimeout(timeoutId)
+    if (scrollToTarget()) return
+    // The sidebar is loaded on demand. Keep the requested section pending until
+    // its lazy chunk has mounted instead of silently dropping the first jump.
+    const observer = new MutationObserver(() => {
+      if (scrollToTarget()) observer.disconnect()
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+
+    return () => observer.disconnect()
   }, [configSidebarOpen, configTarget])
 
   const openConfigTarget = useCallback(

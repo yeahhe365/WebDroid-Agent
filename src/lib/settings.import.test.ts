@@ -20,6 +20,42 @@ describe('parseSettingsFile', () => {
     expect(parseSettingsFile({ type: 'webdroid-agent-settings', data: 'x' })).toBeNull()
   })
 
+  it('rejects empty, malformed and unrelated envelopes', () => {
+    for (const data of [{}, { foo: true }, { modelConfig: null }, { maxSteps: '42' }]) {
+      expect(parseSettingsFile({ type: 'webdroid-agent-settings', data })).toBeNull()
+    }
+    expect(parseSettingsFile({ type: 'other', maxSteps: 20 })).toBeNull()
+  })
+
+  it('preserves unspecified preferences and model fields when importing partial settings', () => {
+    const current = {
+      ...DEFAULT_SETTINGS,
+      modelConfig: { baseUrl: 'https://model.test/v1', apiKey: 'sk-local', model: 'my-model' },
+      themeMode: 'dark' as const,
+    }
+    const imported = parseSettingsFile({ modelConfig: { model: 'new' }, maxSteps: 12 }, current)
+    expect(mergeImportedSettings(current, imported!)).toEqual({
+      ...current,
+      modelConfig: { ...current.modelConfig, model: 'new' },
+      maxSteps: 12,
+    })
+    expect(parseSettingsFile({ keyboardStepMs: 250 }, current)?.keyboardStepMs).toBe(250)
+  })
+
+  it('only reuses a local key for the same model endpoint', () => {
+    const current = {
+      ...DEFAULT_SETTINGS,
+      modelConfig: { baseUrl: 'https://model.test/v1', apiKey: 'sk-local', model: 'my-model' },
+    }
+    const changed = parseSettingsFile({ modelConfig: { baseUrl: 'https://other.test/v1' } }, current)
+    expect(mergeImportedSettings(current, changed!).modelConfig.apiKey).toBe('')
+    const same = createSettingsExportData({
+      ...current,
+      modelConfig: { ...current.modelConfig, baseUrl: 'https://model.test/v1/' },
+    })
+    expect(mergeImportedSettings(current, same).modelConfig.apiKey).toBe('sk-local')
+  })
+
   it('accepts an exported envelope and a bare settings object', () => {
     const exported = {
       type: 'webdroid-agent-settings',

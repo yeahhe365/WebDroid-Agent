@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { DeviceScreenTree, ScreenTreeNode } from '../adapters/uiAutomator'
 import {
   assessTreeQuality,
+  canUseTreeOnly,
   hasBlindArea,
   promptNodeLimit,
   treeQualityPromptNote,
@@ -26,6 +27,51 @@ const named = (text: string, bounds?: ScreenTreeNode['bounds']) =>
   node({ text, ...(bounds ? { bounds } : {}) })
 
 describe('tree quality', () => {
+  const actionableTree = tree(
+    ...Array.from({ length: 8 }, (_, index) =>
+      node({
+        text: `Setting ${index}`,
+        clickable: true,
+        bounds: { left: index * 10, top: 10, right: index * 10 + 8, bottom: 30 },
+      }),
+    ),
+  )
+
+  it('only enables tree-only requests for explicitly preferred, actionable settings screens', () => {
+    expect(canUseTreeOnly({
+      enabled: true,
+      tree: actionableTree,
+      screen: { width: 1080, height: 2400 },
+      task: 'Turn off Bluetooth',
+    })).toBe(true)
+    expect(canUseTreeOnly({
+      enabled: false,
+      tree: actionableTree,
+      screen: { width: 1080, height: 2400 },
+      task: 'Turn off Bluetooth',
+    })).toBe(false)
+  })
+
+  it('keeps screenshots for visual requests, screenshot recall, incomplete trees, and bad bounds', () => {
+    const input = {
+      enabled: true,
+      tree: actionableTree,
+      screen: { width: 1080, height: 2400 },
+      task: 'Turn off Bluetooth',
+    }
+    expect(canUseTreeOnly({ ...input, task: 'Read the screenshot and identify the blue icon' })).toBe(false)
+    expect(canUseTreeOnly({ ...input, userMessages: ['Please inspect this chart first'] })).toBe(false)
+    expect(canUseTreeOnly({ ...input, hasRecalledScreenshots: true })).toBe(false)
+    expect(canUseTreeOnly({ ...input, tree: tree(...actionableTree.nodes.slice(0, 4)) })).toBe(false)
+    expect(canUseTreeOnly({
+      ...input,
+      tree: tree(...actionableTree.nodes.map((item) => ({
+        ...item,
+        bounds: { left: 0, top: 0, right: 4000, bottom: 300 },
+      }))),
+    })).toBe(false)
+  })
+
   it('treats a missing tree as unusable', () => {
     expect(assessTreeQuality(undefined)).toEqual({ quality: 'unusable', reason: 'empty_tree' })
     expect(assessTreeQuality(tree())).toEqual({ quality: 'unusable', reason: 'empty_tree' })
@@ -105,5 +151,43 @@ describe('tree quality', () => {
 
   it('explains an empty tree in the prompt note', () => {
     expect(treeQualityPromptNote(assessTreeQuality(undefined))).toContain('the tree is empty')
+  })
+})
+
+describe('screens that need an image even with enough readable text', () => {
+  const input = {
+    enabled: true,
+    screen: { width: 1080, height: 2400 },
+    task: 'Open Display',
+  }
+  const controls = Array.from({ length: 8 }, (_, index) =>
+    node({ text: `Setting ${index}`, clickable: true }),
+  )
+
+  it('retains the screenshot for ambiguous or unusable controls and visual surfaces', () => {
+    for (const extra of [
+      node({ clickable: true, text: 'Setting 2' }),
+      node({ clickable: true, text: 'Display', enabled: false }),
+      node({ clickable: true, text: 'Display', bounds: undefined }),
+      node({ clickable: true }),
+      node({ className: 'android.webkit.WebView' }),
+      node({ className: 'android.view.SurfaceView' }),
+    ]) {
+      expect(canUseTreeOnly({ ...input, tree: tree(...controls, extra) })).toBe(false)
+    }
+    expect(canUseTreeOnly({
+      ...input,
+      tree: tree(...controls.map((control) => ({ ...control, enabled: false }))),
+    })).toBe(false)
+    expect(canUseTreeOnly({
+      ...input,
+      tree: tree(...controls, ...Array.from({ length: 60 }, () => named('row'))),
+    })).toBe(false)
+  })
+
+  it('checks visual details requested by any user message', () => {
+    for (const message of ['Compare both photos', '点击蓝色图标', 'What color is the icon?']) {
+      expect(canUseTreeOnly({ ...input, tree: tree(...controls), userMessages: [message] })).toBe(false)
+    }
   })
 })

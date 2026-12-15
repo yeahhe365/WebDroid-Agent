@@ -53,6 +53,7 @@ export function useHotkeys(hotkeys: readonly Hotkey[]): void {
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.repeat) return
       const inTextInput = isTextEntryTarget(event.target)
 
       for (const hotkey of hotkeysRef.current) {

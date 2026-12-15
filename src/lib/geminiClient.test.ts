@@ -71,6 +71,17 @@ describe('convertChatPayloadToGemini', () => {
 })
 
 describe('createGeminiClient', () => {
+  it.each([true, false])('ignores thought parts in visible content (stream %s)', async stream => {
+    const parts = [{ thought: true, text: 'draft' }, { text: 'visible answer' }]
+    const reply = { candidates: [{ content: { parts }, finishReason: 'STOP' }] }
+    const client = createGeminiClient(async () => stream
+      ? new Response(`data: ${JSON.stringify(reply)}\n\n`)
+      : Response.json(reply))
+    await expect(client.completeFinalResponse?.({
+      baseUrl: 'https://example.com', apiKey: 'test', model: 'gemini', task: 'Summarize', stream,
+    })).resolves.toBe('visible answer')
+  })
+
   it('reports usage from streamed generateContent chunks', async () => {
     const encoder = new TextEncoder()
     const stream = new ReadableStream({
@@ -78,7 +89,7 @@ describe('createGeminiClient', () => {
         controller.enqueue(
           encoder.encode(
             [
-              'data: {"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}\n\n',
+              'data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}\n\n',
               'data: {"candidates":[],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2,"totalTokenCount":6}}\n\n',
             ].join(''),
           ),

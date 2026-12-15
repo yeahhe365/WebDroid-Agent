@@ -4,6 +4,7 @@ const trapStack: symbol[] = []
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
+  'summary',
   'button:not([disabled])',
   'input:not([disabled]):not([type="hidden"])',
   'select:not([disabled])',
@@ -17,7 +18,10 @@ function getFocusable(container: HTMLElement) {
     (element) =>
       !element.hasAttribute('disabled') &&
       element.getAttribute('aria-hidden') !== 'true' &&
-      !element.closest('[inert]'),
+      element.tabIndex >= 0 &&
+      !element.closest('[inert], [hidden], [aria-hidden="true"]') &&
+      !element.closest('details:not([open]) > :not(summary)') &&
+      (typeof element.checkVisibility !== 'function' || element.checkVisibility({ visibilityProperty: true })),
   )
 }
 
@@ -88,12 +92,10 @@ export function useDialogFocusTrap({
 
       event.preventDefault()
       if (event.shiftKey) {
-        ;(index <= 0 ? last : elements[index - 1]).focus({ preventScroll: true })
+        ;(index <= 0 ? last : elements[index - 1]).focus()
         return
       }
-      ;(index === -1 || index === elements.length - 1 ? first : elements[index + 1]).focus({
-        preventScroll: true,
-      })
+      ;(index === -1 || index === elements.length - 1 ? first : elements[index + 1]).focus()
     }
 
     function handleFocusIn(event: FocusEvent) {

@@ -1,50 +1,33 @@
 .installed-app-dialog-page {
   align-items: center;
-  animation: app-dialog-overlay-in 200ms var(--ease-out-expo);
   background: var(--overlay);
   bottom: 0;
   display: flex;
   justify-content: center;
   left: 0;
   overflow: hidden;
-  padding: var(--space-7);
+  padding: var(--space-6);
   position: fixed;
   right: 0;
   top: 0;
   z-index: var(--z-confirm);
 }
 
-@keyframes app-dialog-overlay-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
 .installed-app-dialog-panel {
-  animation: app-dialog-panel-in 350ms var(--ease-out-expo);
   background: var(--panel-bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-2xl);
-  box-shadow: var(--shadow-elevated), var(--shadow-accent-sm);
+  box-shadow: var(--shadow-elevated);
   display: grid;
   gap: var(--space-5);
   max-height: min(calc(100vh - 48px), 700px);
   max-height: min(calc(100dvh - 48px), 700px);
   max-width: 600px;
   min-height: 0;
-  overflow: hidden;
-  padding: var(--space-7);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-6);
   width: min(92vw, 600px);
-}
-
-@keyframes app-dialog-panel-in {
-  from {
-    opacity: 0;
-    transform: scale(0.96) translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1) translateY(0);
-  }
 }
 
 .installed-app-dialog-header {
@@ -76,7 +59,6 @@
 .installed-app-dialog-close:hover:not(:disabled) {
   background: var(--surface-muted);
   color: var(--text);
-  transform: scale(1.08);
 }
 
 .installed-app-panel {
@@ -117,7 +99,7 @@
 
 .search-field .search-icon {
   color: var(--text-soft);
-  left: 10px;
+  left: 12px;
   pointer-events: none;
   position: absolute;
   top: 50%;
@@ -125,7 +107,8 @@
 }
 
 .search-field input {
-  padding-left: 32px;
+  min-height: 42px;
+  padding-left: 36px;
   padding-right: 38px;
 }
 
@@ -159,16 +142,20 @@
 }
 
 .installed-app-empty {
-  background: var(--surface-muted);
+  background: var(--subtle-bg);
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-lg);
-  color: var(--text-secondary);
-  padding: var(--space-4);
+  color: var(--text-muted);
+  font-size: var(--text-md);
+  line-height: var(--leading-relaxed);
+  overflow-wrap: anywhere;
+  padding: var(--space-6);
+  text-align: center;
 }
 
 .installed-app-list {
   display: grid;
-  gap: var(--space-3);
+  gap: 0;
   max-height: 240px;
   overflow: auto;
 }
@@ -180,17 +167,16 @@
 
 .installed-app-row {
   align-items: center;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--border-subtle);
   display: grid;
   gap: var(--space-3);
   grid-template-columns: minmax(0, 1fr) auto;
-  padding-top: var(--space-3);
+  padding: var(--space-3) var(--space-2);
   transition: background var(--duration-fast) var(--ease-productive);
 }
 
 .installed-app-row:first-child {
   border-top: 0;
-  padding-top: 0;
 }
 
 .installed-app-row:hover {
@@ -213,12 +199,15 @@
 
 .installed-app-row small {
   color: var(--text-soft);
-  font-size: var(--text-sm);
+  font: var(--text-xs)/var(--leading-normal) var(--mono);
   overflow-wrap: anywhere;
 }
 
 .installed-app-row button {
-  min-height: 32px;
+  background: var(--accent-soft);
+  border-color: var(--accent-soft-border);
+  color: var(--accent-soft-text);
+  min-height: 36px;
   padding: 0 var(--space-4);
 }
 
@@ -230,13 +219,13 @@
 @media (max-width: 520px) {
   .installed-app-dialog-page {
     align-items: flex-end;
-    padding: var(--space-5);
+    padding: var(--space-3);
   }
 
   .installed-app-dialog-panel {
     max-height: calc(100vh - 24px);
     max-height: calc(100dvh - 24px);
-    padding: var(--space-6);
+    padding: var(--space-4);
     width: 100%;
   }
 

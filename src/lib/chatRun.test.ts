@@ -58,6 +58,20 @@ describe('groupChatItems', () => {
     expect(grouped[1]).toMatchObject({ type: 'run', turns: [first, second] })
     expect(grouped[3]).toMatchObject({ type: 'run', turns: [expect.objectContaining({ index: 3 })] })
   })
+
+  it('keeps archive run ids distinct when adjacent turns have different runs', () => {
+    const first = { ...makeTurn(1), runId: 'run-a' }
+    const second = { ...makeTurn(2), runId: 'run-b' }
+    const grouped = groupChatItems([
+      { type: 'step', id: 'step-a', turn: first },
+      { type: 'step', id: 'step-b', turn: second },
+    ])
+
+    expect(grouped).toMatchObject([
+      { type: 'run', runId: 'run-a', turns: [first] },
+      { type: 'run', runId: 'run-b', turns: [second] },
+    ])
+  })
 })
 
 describe('turnNarrative', () => {

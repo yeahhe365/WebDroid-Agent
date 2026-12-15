@@ -17,13 +17,12 @@
  *   `1.2 千`-scale spellings compare as the same value.
  * - Comparison is per line. An answer line is never joined with the next one,
  *   and a quote split by `…` must have all of its pieces on the *same* evidence
- *   line; otherwise a claim could be assembled out of unrelated lines.
+ *   line, in order, without overlapping one another.
  * - A number only counts when it appears as a whole token: `7541` is not
  *   grounded by `G7541`, and digits inside an ASCII identifier are not treated
  *   as a numeric value at all.
- * - 1–2 digit integers without a unit are counts, ranks or list numbers and are
- *   never checked. Ordinals (`第3条`, `Top 5`, `#2`, `1.` at line start) are not
- *   values either.
+ * - Short unitless integers are skipped unless the caller has identified a
+ *   numeric field such as the Android version. Ordinals are always skipped.
  * - A quote shorter than four characters, or a quote that is a single letter
  *   standing in for a number the answer itself wrote (`「今日 +N」`), carries no
  *   checkable text and is skipped.
@@ -106,6 +105,8 @@ function scaleDecimal(value: string, power: number): string {
 
 /** `1234.50` → `1234.5`, `007` → `7`: the same number spelled the same way. */
 function canonicalDecimal(value: string): string {
+  // A multi-part version is an identifier. Do not discard its patch number.
+  if (value.indexOf('.') !== value.lastIndexOf('.')) return value
   const [rawInteger = '0', rawFraction = ''] = value.split('.')
   const integer = rawInteger.replace(/^0+(?=\d)/, '')
   const fraction = rawFraction.replace(/0+$/, '')
@@ -204,8 +205,8 @@ function isWholeToken(line: string, start: number, end: number): boolean {
  * Numbers in `line` that are values worth checking: decimals, integers of three
  * or more digits, and any number carrying a unit, currency or percent sign.
  */
-function numberValues(line: string): string[] {
-  const values: string[] = []
+function numericTokens(line: string, includeShort = false) {
+  const values: { value: string; start: number; end: number }[] = []
   for (const match of line.matchAll(NUMBER)) {
     const start = match.index
     const end = start + match[0].length
@@ -218,11 +219,15 @@ function numberValues(line: string): string[] {
     const decimal = raw.includes('.')
     const longInteger = raw.split('.')[0].replace(/^0+(?=\d)/, '').length >= 3
     const unit = UNIT_AFTER.test(after) || CURRENCY_BEFORE.test(before)
-    if (decimal || longInteger || unit) {
-      values.push(canonicalDecimal(raw))
+    if (includeShort || decimal || longInteger || unit) {
+      values.push({ value: canonicalDecimal(raw), start, end })
     }
   }
   return values
+}
+
+function numberValues(line: string, includeShort = false) {
+  return numericTokens(line, includeShort).map(({ value }) => value)
 }
 
 /**
@@ -231,7 +236,7 @@ function numberValues(line: string): string[] {
  * numbers is what keeps a rank from being read as a quantity.
  */
 const ORDINAL =
-  /第\s*\d+\s*(?=[条个集页项张篇步名位行章节轮次题])|前\s*\d+\s*(?=[个条名位项篇张])|(?:[Tt][Oo][Pp]|[Nn][Oo]\.)\s*\d+|#\s*\d+|(?:^|\s)\d{1,3}\s*[.、)）](?!\d)/g
+  /第\s*\d+\s*(?=[条个集页项张篇步名位行章节轮次题])|前\s*\d+\s*(?=[个条名位项篇张])|(?:[Tt][Oo][Pp]|[Nn][Oo]\.)\s*\d+|#\s*\d+|^\s*\d{1,3}\s*[.、)）](?!\d)(?=\s*\S)/g
 
 /* ------------------------------------------------------------------- dates */
 
@@ -244,31 +249,57 @@ const DATE =
 
 const DIGITS = /\d+/g
 
+/** Use the same normalization for field-specific comparisons and literal checks. */
+export function fieldQuantities(text: string) {
+  const line = canonicalise(text).replace(ORDINAL, ' ').replace(DATE, ' ')
+  const tokens = numericTokens(line, true)
+  return tokens.map(({ value, start, end }, index) => {
+    // Stop at adjacent numbers so labels cannot spread across an entire row.
+    const before = line.slice(tokens[index - 1]?.end ?? 0, start)
+    const after = line.slice(end, tokens[index + 1]?.start)
+    const unit = after.match(/^\s*([kmgt]i?b\b|%|步|steps?\b)/iu)?.[1].toLowerCase()
+    return { value, before, after, unit }
+  })
+}
+
+/** Only compare simple rows with one explicit price. Avoid computing exchange rates. */
+export function priceRow(text: string) {
+  const line = canonicalise(text)
+  const matches = [...line.matchAll(/([¥$€£])\s*(\d+(?:\.\d+)?)|(?<![\d.A-Za-z])(\d+(?:\.\d+)?)\s*(美元|欧元|英镑|元)/gu)]
+  if (matches.length !== 1) return
+  const [raw, symbol, prefixValue, suffixValue, unit] = matches[0]
+  const currency = symbol ?? (unit === '美元' ? '$' : unit === '欧元' ? '€' : unit === '英镑' ? '£' : '¥')
+  const value = canonicalDecimal(prefixValue ?? suffixValue)
+  const label = line.replace(raw, '').replace(/[\s:：]+$/u, '').toLowerCase()
+  return { currency, value, label }
+}
+
 /** `2026-11-08` → `['2026', '11', '8']`, leading zeros dropped. */
 function digitComponents(value: string): string[] {
   return [...value.matchAll(DIGITS)].map((match) => match[0].replace(/^0+(?=\d)/, ''))
 }
 
-/** `2026-11-08` may also be matched by `11月8日` on screen: the year is optional. */
-function dateVariants(date: string): string[][] {
-  const components = digitComponents(date)
-  const variants: string[][] = [components]
-  if (components.length === 3 && components[0].length === 4) {
-    variants.push(components.slice(1))
-  }
-  return variants
+/** Compare the specific calendar or clock fields that the answer supplied. */
+function dateParts(text: string) {
+  const digits = digitComponents(text)
+  const start = text.includes(':') ? 'hour' : /^\d{4}/.test(text) ? 'year' : 'month'
+  return { digits, start }
 }
 
-function containsWindow(haystack: readonly string[], needle: readonly string[]): boolean {
-  if (needle.length === 0 || haystack.length < needle.length) {
-    return false
+function dateMatches(read: ReturnType<typeof dateParts>, claim: ReturnType<typeof dateParts>) {
+  const offset = read.start === 'year' && claim.start === 'month' ? 1 : 0
+  if (!offset && read.start !== claim.start) return false
+  return claim.digits.every((value, index) => read.digits[index + offset] === value)
+}
+
+function containsInOrder(line: string, pieces: readonly string[]) {
+  let cursor = 0
+  for (const piece of pieces) {
+    const position = line.indexOf(piece, cursor)
+    if (position < 0) return false
+    cursor = position + piece.length
   }
-  for (let index = 0; index + needle.length <= haystack.length; index += 1) {
-    if (needle.every((part, offset) => haystack[index + offset] === part)) {
-      return true
-    }
-  }
-  return false
+  return true
 }
 
 /* ------------------------------------------------------------------- check */
@@ -282,40 +313,46 @@ function containsWindow(haystack: readonly string[], needle: readonly string[]):
 export function checkGrounding(
   answer: string,
   evidence: readonly string[],
-  options: { maxViolations?: number } = {},
+  options: {
+    maxViolations?: number
+    /** A proven value points to the latest entry that actually matched it. */
+    onMatch?: (evidenceIndex: number, kind: GroundingViolationKind, value: string) => void
+    includeShortNumbers?: boolean
+  } = {},
 ): GroundingResult {
   const maxViolations = Math.max(0, Math.floor(options.maxViolations ?? DEFAULT_MAX_VIOLATIONS))
 
-  // Everything the agent read, one line at a time.
-  const evidenceLines = evidence
-    .flatMap((entry) => entry.split(/\r?\n/))
-    .map(canonicalise)
-    .filter((line) => line.length > 0)
-
-  const evidenceNumbers = new Set<string>()
-  const evidenceDigitLists: string[][] = []
-  const evidenceMatchForms: string[] = []
-  for (const line of evidenceLines) {
-    const withoutDates = line.replace(DATE, ' ')
-    const withoutOrdinals = withoutDates.replace(ORDINAL, ' ')
-    for (const value of numberValues(withoutOrdinals)) {
-      evidenceNumbers.add(value)
+  const evidenceNumbers = new Map<string, number>()
+  const evidenceDates: { source: number; parts: ReturnType<typeof dateParts> }[] = []
+  const evidenceMatchForms: { source: number; form: string }[] = []
+  evidence.forEach((entry, source) => {
+    for (const raw of entry.split(/\r?\n/)) {
+      const line = canonicalise(raw)
+      if (!line) continue
+      for (const value of numberValues(line.replace(ORDINAL, ' ').replace(DATE, ' '), options.includeShortNumbers)) {
+        evidenceNumbers.set(value, source)
+      }
+      // A date or time must be one observed date or time, not adjacent unrelated numbers.
+      for (const [date] of line.matchAll(DATE)) {
+        evidenceDates.push({ source, parts: dateParts(date) })
+      }
+      evidenceMatchForms.push({ source, form: matchForm(line) })
     }
-    evidenceDigitLists.push(digitComponents(line))
-    evidenceMatchForms.push(matchForm(line))
-  }
+  })
 
   const checked = new Set<string>()
   const violations: GroundingViolation[] = []
 
-  const record = (kind: GroundingViolationKind, value: string, found: boolean, reason: string) => {
+  const record = (kind: GroundingViolationKind, value: string, source: number | undefined, reason: string) => {
     const key = `${kind}:${kind === 'quote' ? matchForm(value) : value}`
     if (checked.has(key)) {
       return
     }
     checked.add(key)
-    if (!found) {
+    if (source === undefined) {
       violations.push({ kind, value, reason })
+    } else {
+      options.onMatch?.(source, kind, value)
     }
   }
 
@@ -333,10 +370,10 @@ export function checkGrounding(
         .split(/…+|\.{3,}/)
         .map((piece) => matchForm(piece))
         .filter((piece) => piece.length > 0)
-      const found =
-        pieces.length > 0 &&
-        evidenceMatchForms.some((form) => pieces.every((piece) => form.includes(piece)))
-      record('quote', quote, found, `quote ${quote} does not appear in any single evidence line`)
+      const source = pieces.length > 0
+        ? evidenceMatchForms.findLast(({ form }) => containsInOrder(form, pieces))?.source
+        : undefined
+      record('quote', quote, source, `quote ${quote} does not appear in any single evidence line`)
     }
 
     const line = canonicalise(rawLine)
@@ -346,17 +383,16 @@ export function checkGrounding(
 
     for (const match of line.matchAll(DATE)) {
       const date = match[0].trim()
-      const found = dateVariants(date).some((variant) =>
-        evidenceDigitLists.some((digits) => containsWindow(digits, variant)),
-      )
-      record('date', date, found, `date ${date} does not appear in any evidence line`)
+      const claim = dateParts(date)
+      const source = evidenceDates.findLast((item) => dateMatches(item.parts, claim))?.source
+      record('date', date, source, `date ${date} does not appear in any evidence line`)
     }
 
-    for (const value of numberValues(line.replace(DATE, ' ').replace(ORDINAL, ' '))) {
+    for (const value of numberValues(line.replace(ORDINAL, ' ').replace(DATE, ' '), options.includeShortNumbers)) {
       record(
         'number',
         value,
-        evidenceNumbers.has(value),
+        evidenceNumbers.get(value),
         `number ${value} does not appear as a whole token in any evidence line`,
       )
     }

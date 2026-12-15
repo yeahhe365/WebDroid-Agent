@@ -1,5 +1,21 @@
 .log-title {
+  flex-wrap: wrap;
   justify-content: space-between;
+}
+
+.log-title span svg {
+  color: var(--accent);
+}
+
+.log-title button {
+  min-height: 34px;
+  padding: var(--space-1) var(--space-3);
+}
+
+.log-title .log-clear:hover:not(:disabled) {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger);
 }
 
 .log-title span {
@@ -19,12 +35,86 @@
   align-content: start;
   display: grid;
   gap: var(--space-3);
+  margin-top: var(--space-4);
+  overscroll-behavior: contain;
+  scrollbar-color: var(--border-strong) transparent;
+  scrollbar-width: thin;
+}
+
+.log-run-view {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.log-run-meta {
+  background: var(--panel-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  min-width: 0;
+  padding: var(--space-4);
+}
+
+.log-run-meta dl {
+  display: grid;
+  gap: var(--space-3) var(--space-5);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+}
+
+.log-run-meta dl > div {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.log-run-meta dt {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-semibold);
+  margin: 0;
+}
+
+.log-run-meta dd {
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.log-run-meta dl > div:first-child {
+  grid-column: 1 / -1;
+}
+
+.log-missing-image {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.log-run-meta .log-run-image-note {
   margin-top: var(--space-3);
+}
+
+.log-run-image-note {
+  background: var(--subtle-bg);
+  border-radius: var(--radius-md);
+  color: var(--text-soft);
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+  margin: 0;
+  padding: var(--space-3);
+}
+
+.log-entry.is-source-step {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  scroll-margin-block: var(--space-4);
 }
 
 .log-empty-state {
   align-items: center;
-  background: var(--surface-muted);
+  background: var(--subtle-bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   color: var(--text-soft);
@@ -32,19 +122,26 @@
   flex-direction: column;
   gap: var(--space-2);
   justify-content: center;
-  min-height: 112px;
-  padding: var(--space-5);
+  min-height: 200px;
+  padding: var(--space-6);
   text-align: center;
 }
 
 .log-empty-state svg {
+  background: var(--panel-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
   color: var(--accent);
-  flex: 0 0 auto;
+  height: 46px;
+  margin-bottom: var(--space-1);
+  padding: var(--space-3);
+  width: 46px;
 }
 
 .log-empty-state p {
   color: var(--text);
-  font-size: var(--text-md);
+  font-size: var(--text-lg);
   font-weight: var(--font-weight-semibold);
   margin: 0;
 }
@@ -53,26 +150,27 @@
   color: var(--text-muted);
   font-size: var(--text-sm);
   line-height: var(--leading-normal);
-  max-width: 42ch;
+  max-width: 36ch;
+  text-wrap: balance;
 }
 
 .log-entry {
-  background: var(--surface-muted);
+  --log-tone: var(--accent);
+  background: var(--panel-bg);
   border: 1px solid var(--border);
-  border-left: 3px solid var(--border-strong);
   border-radius: var(--radius-lg);
   display: grid;
-  gap: 5px;
-  padding: var(--space-3) var(--space-4);
-}
-
-.log-entry.with-screenshot {
-  gap: 7px;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-4);
 }
 
 .log-entry-content {
-  display: grid;
-  gap: 5px;
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap-reverse;
+  gap: var(--space-1) var(--space-3);
+  justify-content: space-between;
   min-width: 0;
 }
 
@@ -97,6 +195,10 @@
 /* On a narrow screen the 106px thumbnail left the text about 100px, which broke
    code blocks into one word per line. Stack the thumbnail under the text instead. */
 @media (max-width: 560px) {
+  .log-run-meta dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .log-entry-body {
     grid-template-columns: minmax(0, 1fr);
     row-gap: var(--space-2);
@@ -107,46 +209,51 @@
   }
 }
 
-.log-entry.ok {
-  border-color: var(--status-ok-border);
-}
-
-.log-entry.warn {
-  border-color: var(--warn-border);
-}
-
-.log-entry.error {
-  border-color: var(--danger-border);
-}
+.log-entry.ok { --log-tone: var(--primary); }
+.log-entry.warn { --log-tone: var(--warn); }
+.log-entry.error { --log-tone: var(--danger); }
 
 .log-entry time {
   color: var(--text-soft);
-  font-size: var(--text-sm);
+  font: var(--text-xs)/1.4 var(--mono);
+  order: 1;
 }
 
-.log-entry strong {
+.log-entry-content strong,
+.step-timeline-header strong {
   color: var(--text);
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+}
+
+.log-entry-content strong::before {
+  background: var(--log-tone);
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--log-tone) 10%, transparent);
+  content: '';
+  display: inline-block;
+  height: 7px;
+  margin: 0 var(--space-2) 2px 0;
+  width: 7px;
 }
 
 .log-entry pre {
   background: var(--field-bg-inset);
   border-radius: var(--radius-md);
   color: var(--text-secondary);
-  margin: 2px 0 0;
+  font: var(--text-xs)/var(--leading-relaxed) var(--mono);
+  margin: 0;
   max-height: 160px;
   overflow: auto;
-  padding: var(--space-2);
+  padding: var(--space-3);
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .step-timeline {
-  background: var(--surface-muted);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
   display: grid;
-  gap: var(--space-2);
-  padding: var(--space-3);
+  gap: var(--space-3);
+  min-width: 0;
 }
 
 .step-timeline-header {
@@ -157,10 +264,9 @@
 }
 
 .step-timeline-header span {
-  background: var(--status-ok-bg);
-  border: 1px solid var(--status-ok-border);
-  border-radius: var(--radius-full);
-  color: var(--status-ok-text);
+  background: var(--accent-soft);
+  border-radius: var(--radius-sm);
+  color: var(--accent-soft-text);
   font-size: var(--text-sm);
   font-weight: var(--font-weight-semibold);
   padding: 3px var(--space-2);
@@ -222,7 +328,7 @@
   align-items: center;
   background: var(--overlay);
   bottom: 0;
-  color: var(--on-primary);
+  color: var(--modal-text);
   display: flex;
   justify-content: center;
   left: 0;

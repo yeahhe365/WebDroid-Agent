@@ -1,301 +1,244 @@
-/* ═══ Setup Home — first-run readiness checklist ═══ */
-
 .setup-home {
-  background: var(--panel-bg);
-  border-radius: var(--radius-2xl);
-  box-shadow: var(--shadow-panel);
   display: grid;
-  gap: var(--space-5);
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  width: min(1100px, 100%);
   margin: auto;
-  max-width: 720px;
-  padding: var(--space-7) var(--space-6);
-  width: min(100%, 720px);
+  padding: clamp(20px, 5dvh, 56px) 0;
 }
-
 .setup-home-head {
-  align-items: flex-start;
+  position: relative;
+  overflow: hidden;
   display: flex;
-  gap: var(--space-4);
-  justify-content: space-between;
+  flex-direction: column;
+  padding: clamp(30px, 4vw, 56px);
+  padding-bottom: 0;
+  border-radius: 22px 0 0 22px;
+  background: linear-gradient(156deg,light-dark(#edf4ff,#1d2841),light-dark(#d4e3ff,#233d74));
 }
-
-.setup-home-heading {
-  display: grid;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
+.setup-home-heading { z-index: 1; }
 .setup-home-heading h2 {
-  font-size: var(--text-2xl);
-  font-weight: var(--font-weight-semibold);
-  letter-spacing: -0.02em;
-  line-height: var(--leading-tight);
-  margin: 0;
+  font-size: clamp(35px, 3.65vw, 52px);
+  font-weight: 650;
+  letter-spacing: -.04em;
+  line-height: 1.16;
+  text-wrap: balance;
 }
-
-.setup-home-intro {
+.setup-home-heading h2 span { color: var(--accent); display: inline-block; }
+.setup-home-heading p {
+  font-size: 16px;
+  line-height: 1.75;
   color: var(--text-secondary);
-  font-size: var(--text-md);
-  line-height: var(--leading-relaxed);
-  margin: 0;
-  max-width: 46ch;
+  margin: 18px 0;
+  text-wrap: pretty;
+  max-width: 24em;
 }
-
-.setup-home-skip {
-  color: var(--text-muted);
-  flex: 0 0 auto;
-  gap: var(--space-1);
-}
-
-.setup-home-skip:hover {
-  color: var(--text);
-}
-
-/* ── Progress: three segments, completion is green, the active step is accent ── */
-
-.setup-home-progress {
-  display: grid;
-  gap: var(--space-1);
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.setup-home-progress span {
-  background: var(--border);
-  border-radius: var(--radius-full);
-  height: 2px;
-}
-
-.setup-home-progress span.is-current {
-  background: var(--accent);
-}
-
-.setup-home-progress span.is-done {
-  background: var(--primary);
-}
-
-.setup-home-banner {
-  align-items: center;
-  border-radius: var(--radius-lg);
-  display: flex;
-  font-size: var(--text-sm);
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
-}
-
-.setup-home-banner.warn {
-  background: var(--warn-bg);
-  border: 1px solid var(--warn-border);
-  color: var(--warn);
-}
-
-/* ── Steps: the whole row is the control, no inner buttons ── */
-
-.setup-home-steps {
-  display: grid;
-  gap: var(--space-1);
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.setup-home-step {
-  align-items: center;
-  background: transparent;
-  border: 0;
-  border-left: 2px solid transparent;
-  border-radius: var(--radius-lg);
-  color: inherit;
-  cursor: pointer;
-  display: grid;
-  font: inherit;
-  gap: var(--space-4);
-  grid-template-columns: 32px minmax(0, 1fr) auto;
-  padding: var(--space-3) var(--space-4) var(--space-3) var(--space-3);
-  text-align: left;
-  transition:
-    background var(--duration-normal) var(--ease-productive),
-    border-color var(--duration-normal) var(--ease-productive);
-  width: 100%;
-}
-
-.setup-home-step:hover:not(:disabled) {
-  background: var(--surface-muted);
-}
-
-.setup-home-step:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.setup-home-step.is-current {
-  background: var(--accent-soft);
-  border-left-color: var(--accent);
-}
-
-.setup-home-step.is-current:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-}
-
-/* A locked step still explains what unlocks it, so keep the text readable: the
-   global `button:disabled` dimming would drop it to ~2:1. The lock icon and the
-   dashed index ring carry the "not yet" signal instead. */
-.setup-home-step:disabled {
-  cursor: default;
-  opacity: 1;
-}
-
-.setup-home-step:disabled .setup-home-step-index {
-  border-style: dashed;
-}
-
-.setup-home-step:disabled .setup-home-step-title {
-  color: var(--text-secondary);
-}
-
-.setup-home-step:disabled .setup-home-step-text,
-.setup-home-step:disabled .setup-home-step-tail {
-  color: var(--text-soft);
-}
-
-.setup-home-step-index {
-  align-items: center;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-full);
-  color: var(--text-muted);
-  display: flex;
-  flex: 0 0 auto;
-  font-size: var(--text-sm);
-  font-weight: var(--font-weight-semibold);
-  height: 32px;
-  justify-content: center;
-  width: 32px;
-}
-
-.setup-home-step.is-current .setup-home-step-index {
-  background: var(--accent-soft);
-  border-color: var(--accent-soft-border);
+.setup-home-heading .setup-home-skip {
   color: var(--accent-soft-text);
+  font-size: var(--text-base);
+  padding: 0;
+  min-height: 36px;
 }
-
-.setup-home-step.is-done .setup-home-step-index {
-  background: var(--primary-soft);
-  border-color: transparent;
-  color: var(--primary);
+.setup-home-heading .setup-home-skip:hover:not(:disabled) { background: transparent; color: var(--accent-hover); }
+.setup-home-skip svg { transition: transform var(--duration-normal); }
+.setup-home-skip:hover svg { transform: translateX(3px); }
+.setup-demo {
+  position: relative;
+  min-height: 234px;
+  flex: 1;
+  margin-top: 28px;
+  isolation: isolate;
 }
-
-.setup-home-step-body {
+.setup-demo::before {
+  content: '';
+  position: absolute;
+  inset: -28% -35% 0;
+  background: radial-gradient(var(--accent) .8px,transparent 1px) center / 18px 18px;
+  opacity: .22;
+  mask-image: linear-gradient(transparent,black);
+}
+.setup-demo img {
+  position: absolute;
+  height: auto;
+  width: min(55%,230px);
+  top: 6%;
+  left: 27%;
+  transform: rotate(10deg);
+  filter: drop-shadow(0 14px 18px #10235445);
+}
+.setup-demo span {
+  border-radius: 15px;
+  position: absolute;
+  display: flex;
+  align-items: center;
+  padding: 14px 18px;
+  gap: 10px;
+  font-weight: 550;
+  box-shadow: 0 10px 24px #10255424,0 1px 3px #10255412;
+}
+.demo-request { top: 29%; left: 0; color: var(--text-secondary); background: var(--panel-bg-elevated); border: 1px solid var(--border-subtle); box-shadow: var(--shadow-sm); }
+.demo-result { top: 61%; right: 0; background: var(--panel-bg); }
+.demo-result svg:first-child { color: var(--accent); }
+.demo-result svg:last-child { color: var(--primary); margin-left: 18px; }
+.setup-guide {
+  padding: clamp(26px, 3.5vw, 50px);
+  background: var(--panel-bg);
+  border: 1px solid var(--border);
+  border-left: 0;
+  border-radius: 0 22px 22px 0;
+}
+.setup-section-heading, .usb-status, .setup-home-banner, .setup-privacy { display: flex; align-items: center; gap: 10px; }
+.setup-section-heading { justify-content: space-between; flex-wrap: wrap; margin-bottom: 26px; }
+.setup-section-heading h2 { font-size: 23px; }
+.usb-status { color: var(--text-muted); font-size: 13px; font-weight: 500; }
+.usb-status::before { content: ''; width: 7px; height: 7px; background: #16b584; box-shadow: 0 0 0 4px #16b58418; border-radius: 50%; }
+.usb-status.unsupported::before { background: var(--warn); box-shadow: 0 0 0 4px var(--warn-bg); }
+.setup-home-banner { background: var(--warn-bg); color: var(--warn); padding: 12px; margin-bottom: 18px; font-size: 14px; border-radius: 10px; }
+.setup-home-steps { list-style: none; padding: 0; margin: 0; }
+.setup-home-steps li { position: relative; }
+.setup-home-steps li:not(:last-child) { padding-bottom: clamp(22px, 3.5dvh, 32px); }
+.setup-home-steps li:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  left: 15px;
+  top: 39px;
+  bottom: 7px;
+  width: 1px;
+  background: var(--border);
+}
+.setup-home-step {
   display: grid;
-  gap: var(--space-0-5);
-  min-width: 0;
-}
-
-.setup-home-step-title {
-  font-size: var(--text-md);
-  font-weight: var(--font-weight-medium);
-  line-height: var(--leading-snug);
-}
-
-.setup-home-step-text {
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
-  line-height: var(--leading-normal);
-}
-
-.setup-home-step-hint {
-  color: var(--text-soft);
-  font-size: var(--text-xs);
-  line-height: var(--leading-normal);
-}
-
-.setup-home-step.is-done .setup-home-step-title {
-  color: var(--text-secondary);
-}
-
-.setup-home-step.is-done .setup-home-step-text {
-  color: var(--text-soft);
-}
-
-.setup-home-step-tail {
-  align-items: center;
-  color: var(--text-muted);
-  display: inline-flex;
-  flex: 0 0 auto;
-  font-size: var(--text-sm);
-  gap: var(--space-1-5);
-  justify-self: end;
-  white-space: nowrap;
-}
-
-.setup-home-step.is-done .setup-home-step-tail {
-  color: var(--primary);
-}
-
-/* The current step gets the only filled control on the page; the others stay quiet. */
-
-.setup-home-cta {
-  align-items: center;
-  border-radius: var(--radius-full);
-  display: inline-flex;
-  font-size: var(--text-sm);
-  font-weight: var(--font-weight-medium);
-  gap: var(--space-1);
-  padding: var(--space-1-5) var(--space-3-5);
-}
-
-.setup-home-cta.is-solid {
-  background: var(--accent);
-  color: var(--on-primary);
-}
-
-.setup-home-cta.is-quiet {
-  border: 1px solid var(--border-strong);
-  color: var(--text-secondary);
-}
-
-.setup-home-step:hover:not(:disabled) .setup-home-cta.is-quiet {
-  border-color: var(--text-soft);
+  grid-template-columns: 32px minmax(0, 1fr);
+  justify-items: start;
+  width: 100%;
+  gap: 4px 14px;
+  text-align: left;
+  background: transparent;
+  padding: 0;
+  border: 0;
   color: var(--text);
+  font-weight: 400;
+}
+.setup-home-step:hover:not(:disabled) { background: transparent; }
+.setup-home-step:focus-visible { outline: 2px solid var(--accent); outline-offset: 5px; }
+.setup-home-step:disabled { opacity: 1; cursor: default; }
+.setup-home-step[aria-busy='true'] { cursor: progress; }
+.setup-step-index {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  font: 600 14px var(--sans);
+}
+.is-current .setup-step-index { background: var(--accent-soft); color: var(--accent-soft-text); }
+.is-done .setup-step-index { color: var(--primary); background: var(--primary-soft); }
+.setup-home-step-title { font-size: 17px; font-weight: 600; line-height: 1.35; }
+.setup-home-step-text { grid-column: 2; font-size: 14px; color: var(--text-muted); line-height: 1.6; text-wrap: pretty; }
+.setup-home-step-tail {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  grid-column: 2;
+  margin-top: 9px;
+  padding: 8px 18px;
+  min-height: 40px;
+  font-size: 14px;
+  font-weight: 550;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-xs);
+  transition: background var(--duration-fast);
+}
+.setup-home-step:hover:not(:disabled) .setup-home-step-tail { background: var(--surface-muted); }
+.setup-home-step.is-current .setup-home-step-tail { background: var(--brand-fill); border-color: transparent; color: white; box-shadow: var(--shadow-accent-sm); }
+.setup-home-step.is-current:hover:not(:disabled) .setup-home-step-tail { background: var(--brand-hover); }
+.setup-home-step:disabled:not(.is-current) .setup-home-step-tail {
+  border: 0;
+  box-shadow: none;
+  min-height: 24px;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+.setup-home-step.is-done:disabled .setup-home-step-tail { color: var(--primary); }
+.setup-privacy { align-items: start; border-top: 1px solid var(--border); padding-top: 18px; margin: 26px 0 0; font-size: 13px; line-height: 1.6; color: var(--text-muted); }
+.setup-privacy svg { margin-top: 2px; }
+@media (min-width: 721px) and (max-height: 800px) {
+  .setup-home { padding-block: 20px; }
+  .setup-guide { padding-block: 26px; }
+  .setup-section-heading, .setup-privacy { margin-block: 0 18px; }
+  .setup-privacy { margin: 18px 0 0; padding-top: 14px; }
+  .setup-home-steps li:not(:last-child) { padding-bottom: 17px; }
+  .setup-home-head { padding-top: 34px; }
+  .setup-demo { min-height: 192px; margin-top: 16px; }
+}
+@media (max-width: 720px) {
+  .setup-home { grid-template-columns: 100%; max-width: 540px; padding: 6px; margin-top: 6px; }
+  .setup-home-head { padding: 24px 20px 18px; border-radius: 16px 16px 0 0; }
+  .setup-home-heading { width: 70%; }
+  .setup-home-heading h2 { font-size: clamp(24px,6.6vw,34px); }
+  .setup-home-heading p { font-size: 13px; margin: 10px 0; line-height: 1.55; }
+  .setup-home-heading .setup-home-skip { font-size: 13px; gap: 6px; }
+  .setup-demo { position: absolute; inset: 0 0 0 68%; margin: 0; min-height: 0; }
+  .setup-demo img { width: min(88px, 80%); max-height: 100%; top: 50%; left: 50%; transform: translate(-50%, -50%) rotate(8deg); }
+  .setup-demo span { display: none; }
+  .setup-guide { padding: 20px; border-radius: 0 0 16px 16px; border-left: 1px solid var(--border); }
+  .setup-section-heading { margin-bottom: 16px; }
+  .setup-section-heading h2 { font-size: 19px; }
+  .usb-status { font-size: 12px; }
+  .setup-home-step { column-gap: 10px; }
+  .setup-home-step-title { font-size: 16px; }
+  .setup-home-step-text { font-size: 13px; }
+  .setup-home-step-tail { white-space: normal; min-height: 42px; }
+  .setup-home-steps li:not(:last-child) { padding-bottom: 18px; }
+  .setup-privacy { margin-top: 18px; padding-top: 14px; font-size: 12px; }
 }
 
-@media (max-width: 720px) {
-  .setup-home {
-    gap: var(--space-4);
-    padding: var(--space-5) var(--space-4);
+@media (min-width: 550px) and (max-width: 899px) and (max-height: 480px) {
+  .app-shell-setup { height: 100dvh; min-height: 0; }
+  .app-shell-setup .setup-home {
+    align-self: stretch;
+    flex: 1;
+    grid-template-columns: minmax(0, .86fr) minmax(0, 1.14fr);
+    max-width: none;
+    min-height: 0;
+    margin: 0;
+    padding: 4px 3vw;
   }
-
-  .setup-home-head {
-    flex-direction: column;
-    gap: var(--space-2);
+  .app-shell-setup .setup-home-head {
+    min-width: 0;
+    min-height: 0;
+    padding: 14px 18px 10px;
+    border-radius: 16px 0 0 16px;
   }
-
-  .setup-home-skip {
-    align-self: flex-start;
-    order: 2;
+  .app-shell-setup .setup-home-heading { width: 100%; }
+  .app-shell-setup .setup-home-heading h2 { font-size: clamp(24px, 4vw, 34px); }
+  .app-shell-setup .setup-home-heading p { max-width: 22em; margin: 8px 0; font-size: 12px; line-height: 1.4; }
+  .app-shell-setup .setup-home-heading .setup-home-skip { min-height: 30px; font-size: 12px; }
+  .app-shell-setup .setup-demo { min-height: 0; margin-top: 4px; }
+  .app-shell-setup .setup-demo img { width: min(46%, 150px); }
+  .app-shell-setup .setup-guide {
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 10px 14px;
+    border-radius: 0 16px 16px 0;
   }
-
-  .setup-home-step {
-    grid-template-areas:
-      "index body"
-      "tail tail";
-    grid-template-columns: 32px minmax(0, 1fr);
-    row-gap: var(--space-2);
-  }
-
-  .setup-home-step-index {
-    align-self: start;
-    grid-area: index;
-  }
-
-  .setup-home-step-body {
-    grid-area: body;
-  }
-
-  .setup-home-step-tail {
-    grid-area: tail;
-    justify-self: start;
-    padding-left: calc(32px + var(--space-4));
-    /* The locked step's sentence is long in English; on a 320px screen a
-       single unbreakable line ran past the card edge. */
-    white-space: normal;
-  }
+  .app-shell-setup .setup-section-heading { gap: 5px; margin-bottom: 8px; }
+  .app-shell-setup .setup-section-heading h2 { font-size: 17px; }
+  .app-shell-setup .usb-status { gap: 6px; font-size: 11px; }
+  .app-shell-setup .setup-home-steps li:not(:last-child) { padding-bottom: 6px; }
+  .app-shell-setup .setup-home-steps li:not(:last-child)::before { display: none; }
+  .app-shell-setup .setup-home-step { grid-template-columns: 24px minmax(0, 1fr); gap: 1px 8px; }
+  .app-shell-setup .setup-step-index { width: 24px; height: 24px; font-size: 12px; }
+  .app-shell-setup .setup-home-step-title { font-size: 13px; }
+  .app-shell-setup .setup-home-step-text { font-size: 11px; line-height: 1.3; }
+  .app-shell-setup .setup-home-step-tail { min-height: 28px; margin-top: 3px; padding: 3px 9px; font-size: 11px; }
+  .app-shell-setup .setup-home-step:disabled:not(.is-current) .setup-home-step-tail { min-height: 20px; }
+  .app-shell-setup .setup-privacy { gap: 6px; margin: 8px 0 0; padding-top: 6px; font-size: 10px; line-height: 1.3; }
 }

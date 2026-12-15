@@ -1,14 +1,7 @@
-/* ============================================================
-   Responsive breakpoints — operator console
-   - desktop:     >= 1100px  (chat | phone)
-   - tablet:      760-1099px (stacked phone under chat, or tabbed)
-   - mobile:      <= 899px   (tabbed chat / phone)
-   - small:       <= 620px   (compact command bar)
-   ============================================================ */
-
+/* Switch from a resizable split to fixed columns, then a tabbed workspace. */
 @media (max-width: 1199px) {
   .app-shell {
-    padding: var(--space-3) var(--space-3) var(--space-4);
+    --gutter: 16px;
   }
 
   .workspace,
@@ -19,6 +12,10 @@
 }
 
 @media (max-width: 1099px) {
+  .app-shell:not(.app-shell-setup) .topbar-button-label,
+  .app-shell:not(.app-shell-setup) .topbar-product-tag { display: none; }
+  .app-shell:not(.app-shell-setup) .topbar-actions .button { padding: 0; width: 38px; }
+
   .workspace,
   .workspace-running {
     grid-template-columns: minmax(0, 1fr) minmax(300px, 380px);
@@ -26,11 +23,22 @@
 }
 
 @media (max-width: 899px) {
+  .app-shell {
+    --gutter: 12px;
+    --toolbar-height: 60px;
+  }
+  .topbar { gap: 14px; }
+  .topbar-product-tag { display: none; }
+  .app-logo { height: 32px; width: 32px; }
+  .topbar-brand h1 { font-size: 18px; }
+  .app-shell-setup .topbar { padding-inline: var(--gutter); }
+  .workspace { flex: 1 0 0; grid-template-rows: minmax(0, 1fr); }
+  .workspace .phone-stage { flex: 1 1 0; }
+  .phone-stage-chrome { min-height: 52px; padding: 8px 14px; }
+
   .workspace-mobile-tabs {
-    background: var(--panel-bg);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-xl);
-    box-shadow: var(--shadow-sm);
+    background: var(--button-bg-hover);
+    border-radius: var(--radius-lg);
     display: grid;
     gap: var(--space-1);
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -43,7 +51,7 @@
   .workspace-mobile-tab {
     background: transparent;
     border: 0;
-    border-radius: var(--radius-lg);
+    border-radius: var(--radius-md);
     color: var(--text-muted);
     cursor: pointer;
     font-size: var(--text-sm);
@@ -53,7 +61,8 @@
   }
 
   .workspace-mobile-tab.active {
-    background: var(--accent-soft);
+    background: var(--panel-bg-elevated);
+    box-shadow: var(--shadow-sm);
     color: var(--accent-soft-text);
   }
 
@@ -61,7 +70,7 @@
   .workspace-running {
     gap: var(--space-3);
     grid-template-columns: 1fr;
-    min-height: 0;
+    min-height: 380px;
   }
 
   .workspace > .phone-column,
@@ -82,14 +91,8 @@
   .phone-column {
     grid-column: auto;
     order: 1;
-    width: min(100%, 420px);
+    width: 100%;
     justify-self: center;
-  }
-
-  /* Keep the quick controls in the first viewport on phones. The stage used to
-     grow with the 9:19.5 frame and pushed Back/Home/Enter below the fold. */
-  .phone-stage {
-    height: max(260px, min(520px, calc(100dvh - 367px)));
   }
 
   .phone-empty-state {
@@ -98,22 +101,8 @@
     padding: var(--space-2);
   }
 
-  .phone-empty-state svg {
-    height: 32px;
-    width: 32px;
-  }
-
-  .phone-empty-state span {
-    display: none;
-  }
-
-  .phone-empty-state strong {
-    font-size: var(--text-xs);
-  }
-
-  .phone-connect-cta {
-    white-space: nowrap;
-  }
+  .phone-empty-state span { display: none; }
+  .phone-empty-state strong { font-size: var(--text-xs); }
 
   .config-drawer {
     border-radius: var(--radius-xl) var(--radius-xl) 0 0;
@@ -139,149 +128,48 @@
 }
 
 @media (max-width: 760px) {
-  .topbar {
-    display: grid;
-    gap: var(--space-2);
-    grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto;
-    margin-bottom: 0;
-    min-height: 44px;
-    overflow: hidden;
-    padding: var(--space-1) var(--space-2);
-  }
-
-  .topbar-actions {
-    display: flex;
-    flex: 1 1 auto;
-    gap: var(--space-1);
-    margin-left: 0;
-    min-width: 0;
-    width: auto;
-  }
-
-  .topbar-brand {
-    flex: 0 1 150px;
-    gap: var(--space-2);
-    min-height: 36px;
-    padding: 0 var(--space-2) 0 var(--space-0-5);
-  }
-
-  .topbar-brand h1 {
-    font-size: var(--text-base);
-    max-width: 112px;
-  }
-
-  .topbar-product-tag {
-    display: none;
-  }
-
-  .command-center {
-    justify-content: flex-start;
-    min-width: 0;
-  }
-
-  .run-strip {
-    max-width: 100%;
-  }
-
-  .status {
-    flex: 0 0 auto;
-    max-width: 220px;
-    min-height: 32px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
+  .topbar-button-label, .topbar-divider { display: none; }
+  .topbar-actions .button, .app-shell:not(.app-shell-setup) .topbar-actions .button { padding: 0; width: 36px; }
+  .run-strip-stop span, .run-strip-pause span { display: none; }
+  .command-center .model-chip { max-width: 15vw; }
 }
 
 @media (max-width: 620px) {
-  .app-shell {
-    padding: var(--space-2);
-    overflow-x: hidden;
+  .alert:has(.alert-device) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    padding: 9px 12px;
+    gap: 6px 8px;
+    font-size: var(--text-sm);
   }
-
+  .alert-device { grid-area: 2 / 2; justify-self: start; }
+  .alert:has(.alert-device) .alert-dismiss { grid-area: 1 / 3; }
+  .app-shell { --gutter: 9px; --toolbar-height: 56px; }
+  .app-shell:not(.app-shell-setup) { --toolbar-height: 54px; }
+  .topbar:has(.readiness-action) .command-center { display: none; }
+  .topbar:has(.readiness-action) { grid-template-areas: "brand actions"; }
   .topbar {
-    align-items: center;
-    grid-template-areas:
-      "brand actions"
-      "status status";
+    display: grid;
+    grid-template-areas: "brand actions" "status status";
     grid-template-columns: minmax(0, 1fr) auto;
-    max-width: calc(100vw - var(--space-4));
-    padding: var(--space-1) var(--space-2) var(--space-2);
-    width: calc(100vw - var(--space-4));
+    align-content: center;
+    gap: 4px 0;
+    padding: 6px 12px;
   }
-
-  .topbar-brand {
-    flex-basis: auto;
-    gap: var(--space-2);
-    grid-area: brand;
-    min-width: 0;
-    padding-right: var(--space-0-5);
-  }
-
-  /* The logo already carries the brand here. Hide the title visually but keep
-     it as the page's <h1> for screen readers. */
-  .topbar-brand h1 {
-    clip: rect(0 0 0 0);
-    height: 1px;
-    margin: -1px;
-    max-width: none;
-    overflow: hidden;
-    position: absolute;
-    white-space: nowrap;
-    width: 1px;
-  }
-
-  .topbar-button {
-    min-height: 34px;
-    padding: 0;
-    width: 36px;
-  }
-
-  .topbar-actions {
-    grid-area: actions;
-    justify-self: end;
-  }
-
-  .topbar-button-label {
-    display: none;
-  }
-
-  .topbar-tutorial .topbar-button-label {
-    display: none;
-  }
-
-  .topbar-tutorial {
-    background: var(--button-bg);
-    border-color: var(--border);
-    padding: 0;
-    width: 36px;
-  }
-
+  .app-shell-setup .topbar { grid-template-areas: "brand actions"; padding-inline: 14px; }
+  .topbar-brand { grid-area: brand; gap: 7px; min-width: 0; }
+  .topbar-brand h1 { font-size: 16px; }
+  .app-logo { width: 30px; height: 30px; }
+  .topbar-actions { grid-area: actions; gap: 0; }
   .command-center {
-    display: flex;
-    flex-wrap: nowrap;
-    gap: var(--space-1);
     grid-area: status;
-    justify-content: flex-start;
-    overflow-x: auto;
+    justify-content: center;
     width: 100%;
   }
-
-  .status {
-    justify-content: center;
-    min-height: 30px;
-    max-width: 100%;
-    padding: var(--space-1) var(--space-2);
-  }
-
-  .model-chip {
-    max-width: 42vw;
-  }
-
-  .run-strip-stop span,
-  .run-strip-pause span {
-    display: none;
-  }
+  .command-center .model-chip { max-width: 42vw; }
+  .app-shell.app-shell-running { --toolbar-height: 94px; }
+  .status { min-height: 28px; padding: 4px 10px; }
+  .run-strip { min-height: 34px; }
 
   .chat-shell:has(.chat-empty-state) {
     min-height: clamp(320px, 42dvh, 420px);
@@ -304,66 +192,131 @@
   }
 
   .chat-empty-icon {
-    border-radius: var(--radius-md);
-    height: 42px;
+    height: 32px;
   }
 }
 
-
-
-
-/* Short stages get a compact version of the device dock. */
-@media (max-height: 650px) and (max-width: 899px) {
-  .phone-stage {
-    height: 210px;
-    padding: var(--space-2) var(--space-4);
-  }
-
-  .device-dock {
-    gap: 5px;
-    padding: 0;
-  }
-
-  .device-dock-visual {
-    border-radius: 18px;
-    height: 52px;
-    width: 52px;
-  }
-
-  .device-dock-visual::before {
-    border-radius: 22px;
-    inset: -7px;
-  }
-
-  .device-dock-eyebrow,
-  .device-dock-points,
-  .device-dock-note {
-    display: none;
-  }
-
-  .device-dock-title {
-    font-size: var(--text-lg);
-  }
-
-  .device-dock-body {
-    font-size: var(--text-xs);
-    line-height: 1.45;
-    max-width: 36ch;
-  }
-
-  .device-dock-cta {
-    min-height: 34px;
-    padding: 0 var(--space-3);
-  }
-
-  .phone-connect-cta {
+@media (max-width: 344px) {
+  /* Keep the document heading accessible even beside six narrow controls. */
+  .topbar-brand h1 {
+    clip: rect(0 0 0 0);
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    position: absolute;
     white-space: nowrap;
+    width: 1px;
   }
 }
 
-@media (max-height: 720px) and (max-width: 899px) {
-  .device-dock-points,
-  .device-dock-note {
+@media (max-width: 1220px) {
+  .topbar .topbar-actions .topbar-button-label { display:none; }
+  .topbar .topbar-actions .button { width:36px; padding:0; }
+}
+@media (max-width: 420px) {
+  .topbar .topbar-brand h1 { font-size:14px; }
+  .topbar .topbar-brand h1 {
+    clip: rect(0 0 0 0);
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    position: absolute;
+    white-space: nowrap;
+    width: 1px;
+  }
+  .app-shell .topbar .topbar-actions .topbar-config {
+    padding: 0;
+    width: 36px;
+  }
+  .app-shell .topbar .topbar-actions .topbar-config .topbar-button-label {
     display: none;
   }
+  .app-shell .topbar .topbar-actions .studio-trigger {
+    gap: 6px;
+    padding-inline: 8px;
+    width: auto;
+  }
+  .app-shell .topbar .topbar-actions .studio-trigger .topbar-button-label {
+    display: inline;
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 339px) {
+  .app-shell .topbar .topbar-actions .studio-trigger {
+    padding: 0;
+    width: 36px;
+  }
+  .app-shell .topbar .topbar-actions .studio-trigger .topbar-button-label {
+    display: none;
+  }
+}
+
+/* Leave room for the composer and phone controls below a multi-line alert.
+   The workspace floor keeps the page scrollable if a keyboard opens. */
+@media (max-height: 680px) {
+  .app-shell:not(.app-shell-setup) { --gutter: 6px; --toolbar-height: 46px; }
+  .app-shell:not(.app-shell-setup) .topbar { padding-block: 3px; }
+  .alert:has(.alert-device) { padding: 5px 10px; gap: 3px 6px; font-size: var(--text-xs); }
+  .workspace { min-height: 292px; }
+  .workspace .chat-shell { min-height: 0; }
+  .chat-shell-header, .phone-stage-chrome { min-height: 42px; padding-block: 3px; }
+  .chat-session-strip { padding-block: 2px; }
+  .chat-input-frame { gap: 4px; padding-block: 6px; }
+  .chat-composer { padding-bottom: max(6px, env(safe-area-inset-bottom)); }
+  .chat-input { max-height: 72px; }
+  .chat-stream { padding-block: 6px; }
+}
+
+/* On a short landscape phone, use the extra width for actions and status. */
+@media (min-width: 550px) and (max-width: 899px) and (max-height: 480px) {
+  .app-shell:not(.app-shell-setup) { --gutter: 4px; --toolbar-height: 40px; }
+  .app-shell:not(.app-shell-setup) .topbar { display: flex; gap: 8px; padding-block: 1px; }
+  .topbar .command-center .model-chip { max-width: 14vw; }
+  .alert:has(.alert-device) { display: flex; padding-block: 3px; }
+  .workspace-mobile-tabs { padding: 1px; }
+  .workspace-mobile-tab { min-height: 32px; padding: 4px; }
+  .workspace { min-height: 180px; }
+  .chat-shell:has(.chat-session-strip) {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+  .chat-stream, .chat-composer, .chat-scroll-bottom { grid-column: 1 / -1; }
+  .chat-shell-header, .phone-stage-chrome { padding-block: 1px; min-height: 37px; }
+  .chat-session-strip { padding-block: 0; gap: 2px; flex-wrap: nowrap; overflow-x: auto; }
+  .chat-session-pill { flex: none; }
+  .chat-input-frame { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: 4px; }
+  .chat-input-actions { grid-column: 2; grid-row: 1 / 3; gap: 4px; }
+  .chat-input-hint, .chat-template-trigger span { display: none; }
+  .chat-model-button { max-width: 185px; padding-inline: 4px; }
+  .chat-template-trigger { padding-inline: 6px; gap: 0; }
+  .chat-input-label { align-items: center; }
+  .chat-input { max-height: clamp(24px, 100cqh - 160px, 48px); }
+  .device-quick-controls { grid-template-columns: minmax(0, 1fr) 1fr; padding: 5px; }
+  .phone-stage:not(.phone-stage-landscape) { padding-block: 6px; }
+}
+
+/* Give short landscape phones a visible connection action and three compact
+   examples without forcing the chat pane to scroll on first use. */
+@media (min-width: 550px) and (max-width: 899px) and (max-height: 480px) {
+  .chat-stream:has(.chat-empty-state) { padding-block: 4px; }
+  .chat-empty-state { grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+  .chat-shell .chat-empty-state strong { grid-column: 1; font-size: 19px; }
+  .chat-empty-state .chat-connect { grid-area: 1 / 2; width: auto; margin: 0; }
+  .chat-quick-starts {
+    grid-template-columns: minmax(0, 1.13fr) minmax(0, 1.45fr) minmax(0, .84fr);
+    gap: 4px;
+    margin: 0;
+    border: 0;
+  }
+  .chat-quick-start {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 5px;
+    height: 100%;
+    padding: 4px 6px;
+    background: var(--subtle-bg);
+    font-size: 13px;
+  }
+  .chat-quick-start svg:first-child { display: none; }
+  .chat-quick-start-action { padding: 3px 5px; }
 }

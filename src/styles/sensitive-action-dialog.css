@@ -1,6 +1,5 @@
 .sensitive-action-dialog-page {
   align-items: center;
-  animation: sensitive-dialog-overlay-in 200ms var(--ease-out-expo);
   background: var(--overlay);
   bottom: 0;
   display: flex;
@@ -14,20 +13,14 @@
   z-index: var(--z-confirm);
 }
 
-@keyframes sensitive-dialog-overlay-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
 .sensitive-action-dialog-panel {
-  --sensitive-action-dialog-padding: var(--space-5);
-  animation: sensitive-dialog-panel-in 350ms var(--ease-out-expo);
+  --sensitive-action-dialog-padding: var(--space-6);
   background: var(--panel-bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-2xl);
-  box-shadow: var(--shadow-elevated), var(--shadow-accent-sm);
+  box-shadow: var(--shadow-elevated);
   display: grid;
-  gap: var(--space-6);
+  gap: var(--space-4);
   max-height: min(calc(100vh - 48px), 600px);
   max-height: min(calc(100dvh - 48px), 600px);
   max-width: 480px;
@@ -39,31 +32,20 @@
   width: min(100%, 480px);
 }
 
-@keyframes sensitive-dialog-panel-in {
-  from {
-    opacity: 0;
-    transform: translateY(16px) scale(0.97);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
 .sensitive-action-dialog-header {
-  align-items: flex-start;
+  align-items: center;
   display: flex;
-  gap: var(--space-5);
+  gap: var(--space-3);
 }
 
 .sensitive-action-dialog-header h2 {
   font-size: var(--text-xl);
-  line-height: var(--leading-tight);
+  line-height: var(--leading-snug);
+  overflow-wrap: anywhere;
 }
 
 .sensitive-action-dialog-icon {
   align-items: center;
-  animation: warn-icon-pulse 2s var(--ease-productive) infinite;
   background: var(--warn-bg);
   border: 1px solid var(--warn-border);
   border-radius: var(--radius-lg);
@@ -75,14 +57,21 @@
   width: 38px;
 }
 
-@keyframes warn-icon-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.4), var(--glow-warn); }
-  50% { box-shadow: 0 0 0 8px rgba(245, 158, 11, 0), var(--glow-warn); }
+.sensitive-action-dialog-panel:has(.confirm-danger) .sensitive-action-dialog-icon {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+.sensitive-action-dialog-header .eyebrow {
+  color: var(--warn);
 }
 
 .sensitive-action-dialog-message,
 .sensitive-action-dialog-prompt {
   color: var(--text-secondary);
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
   line-height: var(--leading-relaxed);
   margin: 0;
   text-wrap: pretty;
@@ -129,7 +118,7 @@
 @media (max-width: 520px) {
   .sensitive-action-dialog-page {
     align-items: flex-end;
-    padding: var(--space-5);
+    padding: var(--space-3);
   }
 
   .sensitive-action-dialog-panel {

@@ -21,6 +21,10 @@ export type ScreenTreeNode = {
   focused?: boolean
   enabled?: boolean
   selected?: boolean
+  /** Whether the control exposes a checked state, such as a switch or checkbox. */
+  checkable?: boolean
+  /** Explicit checked state. `undefined` means the dump did not expose it. */
+  checked?: boolean
   /** The node masks its text (a password field): the tree says so, the screen shows dots. */
   password?: boolean
   bounds?: ScreenTreeBounds
@@ -62,6 +66,8 @@ export function parseUiAutomatorDumpXml(xml: string): DeviceScreenTree {
       ...optionalBoolean('focused', attributes.focused),
       ...optionalBoolean('enabled', attributes.enabled),
       ...optionalBoolean('selected', attributes.selected),
+      ...optionalBoolean('checkable', attributes.checkable),
+      ...optionalBoolean('checked', attributes.checked),
       ...optionalBoolean('password', attributes.password),
       ...(bounds ? { bounds } : {}),
     })
@@ -76,6 +82,8 @@ export type ScreenTreePromptOptions = {
   refs?: ReadonlyMap<number, string>
   /** How much of the screen the tree describes; shown so the model can weigh it. */
   quality?: 'adequate' | 'partial' | 'unusable'
+  /** The model will not receive a screenshot with this tree. */
+  treeOnly?: boolean
 }
 
 /**
@@ -108,16 +116,21 @@ export function formatScreenTreeForPrompt(
     .filter(Boolean)
     .join('\n')
 
-  const advisory = options.refs
+  const advisory = options.treeOnly
     ? [
-        'Use screen_tree text, content descriptions, resource ids, bounds, and centers to choose',
-        'more accurate tap/input targets; verify visually with the screenshot when a node may be stale.',
-        'A ref (e12) names the same element across steps; if a ref is reported stale, re-read instead of retrying it.',
+        'No screenshot is attached. Use only the readable text, descriptions, bounds, and centers in this tree.',
+        'If a ref (e12) is available, prefer it for taps. Do not infer unseen visual details or invent refs.',
       ].join(' ')
-    : [
-        'Use screen_tree text, content descriptions, resource ids, bounds, and centers to choose',
-        'more accurate tap/input targets; verify visually with the screenshot when a node may be stale.',
-      ].join(' ')
+    : options.refs
+      ? [
+          'Use screen_tree text, content descriptions, resource ids, bounds, and centers to choose',
+          'more accurate tap/input targets; verify visually with the screenshot when a node may be stale.',
+          'A ref (e12) names the same element across steps; if a ref is reported stale, re-read instead of retrying it.',
+        ].join(' ')
+      : [
+          'Use screen_tree text, content descriptions, resource ids, bounds, and centers to choose',
+          'more accurate tap/input targets; verify visually with the screenshot when a node may be stale.',
+        ].join(' ')
 
   return [wrapUntrusted(block), advisory].join('\n')
 }
@@ -162,6 +175,8 @@ function isPromptUsefulNode(node: ScreenTreeNode) {
       node.resourceId ||
       node.focused ||
       node.clickable ||
+      node.checkable ||
+      node.checked !== undefined ||
       node.focusable,
   )
 }
@@ -182,6 +197,8 @@ function formatScreenTreeNode(node: ScreenTreeNode, ref?: string) {
     node.focused ? 'focused=true' : null,
     node.enabled === false ? 'enabled=false' : null,
     node.selected ? 'selected=true' : null,
+    node.checkable ? 'checkable=true' : null,
+    node.checked !== undefined ? `checked=${node.checked}` : null,
     node.password ? 'password=true' : null,
   ].filter(Boolean)
   return parts.join(' ')

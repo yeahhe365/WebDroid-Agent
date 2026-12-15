@@ -36,6 +36,7 @@ export const EFFECT_MIN_NODES = 2
 /** Actions that can plausibly change what is on screen. */
 export const UI_CHANGING_ACTIONS = new Set([
   'tap',
+  'tap_ref',
   'long_press',
   'double_tap',
   'swipe',
@@ -63,7 +64,7 @@ type Keyed = {
 function isMeaningful(node: ScreenTreeNode) {
   // A focused field matters even when it has neither text nor a click handler:
   // focus moving is one of the clearest signs that an action landed.
-  return isNamedNode(node) || Boolean(node.clickable || node.focusable || node.focused)
+  return isNamedNode(node) || Boolean(node.clickable || node.focusable || node.focused || node.checkable || node.checked !== undefined)
 }
 
 function centre(node: ScreenTreeNode) {
@@ -96,7 +97,15 @@ function keyed(node: ScreenTreeNode): Keyed {
       node.bounds ? `${node.bounds.left},${node.bounds.top},${node.bounds.right},${node.bounds.bottom}` : '',
     ].join('\u0000'),
     center: centre(node),
-    states: [node.selected ? 's' : '', node.enabled === false ? 'd' : '', node.focused ? 'f' : ''].join(''),
+    states: [
+      node.selected ? 's' : '',
+      node.enabled === false ? 'd' : '',
+      node.focused ? 'f' : '',
+      node.clickable === undefined ? '' : node.clickable ? 'c' : 'n',
+      node.focusable === undefined ? '' : node.focusable ? 'f' : 'n',
+      node.checkable === undefined ? '' : node.checkable ? 'c' : 'n',
+      node.checked === undefined ? '' : node.checked ? '1' : '0',
+    ].join(''),
   }
 }
 

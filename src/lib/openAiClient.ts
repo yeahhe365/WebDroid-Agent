@@ -1,19 +1,23 @@
-import { buildChatCompletionPayload, buildFinalResponsePayload } from './openAiPayload'
+import {
+  buildChatCompletionPayload,
+  buildFinalResponsePayload,
+  buildRepairActionRequest,
+} from './openAiPayload'
 import {
   extractAssistantText,
   formatApiError,
-  normalizeTokenUsage,
   readJsonOrUndefined,
   readStreamingAssistantText,
 } from './openAiResponse'
 import { assertValidBaseUrl } from './baseUrlValidation'
 import { OpenAiClientError } from './openAiErrors'
-import { buildRepairTask, fetchWithRetry } from './httpRetry'
+import { fetchWithRetry } from './httpRetry'
 import { withModelRequestTimeout } from './modelRequestTimeout'
 import type {
   ChatCompletionPayload,
   FinalResponseRequest,
   CompletionRequest,
+  ModelRequestControls,
   OpenAiClient,
 } from './openAiTypes'
 
@@ -72,10 +76,7 @@ export function createOpenAiClient(
   options: OpenAiClientOptions = {},
 ): OpenAiClient {
   async function completePayload(
-    request: Pick<
-      CompletionRequest,
-      'baseUrl' | 'apiKey' | 'stream' | 'signal' | 'onUsage'
-    >,
+    request: Pick<CompletionRequest, 'baseUrl' | 'apiKey' | 'stream'> & ModelRequestControls,
     payload: ChatCompletionPayload,
   ) {
     const proxyUrl = options.proxyUrl?.trim()
@@ -117,6 +118,9 @@ export function createOpenAiClient(
               retryDelaysMs: options.retryDelaysMs ?? DEFAULT_OPENAI_RETRY_DELAYS_MS,
               signal,
               label: 'OpenAI request',
+              beforeSend: request.beforeSend,
+              onAttempt: request.onAttempt,
+              onUsage: request.onUsage,
             },
           )
 
@@ -124,7 +128,7 @@ export function createOpenAiClient(
 
         if (request.stream) {
           if (!response.ok) {
-            const body = await readJsonOrUndefined(response)
+            const body = await readJsonOrUndefined(response, request.onUsage)
             const message = formatApiError(response.status, body)
             // `stream_options.include_usage` is an OpenAI extension. Compatible
             // gateways may reject the whole request over it, so drop it and ask
@@ -133,7 +137,7 @@ export function createOpenAiClient(
               const retried = await send(withoutStreamOptions(payload))
               if (!retried.ok) {
                 throw new OpenAiClientError(
-                  formatApiError(retried.status, await readJsonOrUndefined(retried)),
+                  formatApiError(retried.status, await readJsonOrUndefined(retried, request.onUsage)),
                 )
               }
               options.onNotice?.({
@@ -141,27 +145,20 @@ export function createOpenAiClient(
                 message:
                   'The provider rejected stream_options, so streamed token usage was skipped.',
               })
-              return readStreamingAssistantText(retried, request.onUsage)
+              return readStreamingAssistantText(retried, request.onUsage, signal)
             }
             throw new OpenAiClientError(message)
           }
-          return readStreamingAssistantText(response, request.onUsage)
+          return readStreamingAssistantText(response, request.onUsage, signal)
         }
 
-        const body = await readJsonOrUndefined(response)
+        const body = await readJsonOrUndefined(response, request.onUsage)
 
         if (!response.ok) {
           throw new OpenAiClientError(formatApiError(response.status, body))
         }
 
-        const text = extractAssistantText(body)
-        const usage = normalizeTokenUsage(
-          typeof body === 'object' && body !== null ? (body as { usage?: unknown }).usage : undefined,
-        )
-        if (usage) {
-          request.onUsage?.(usage)
-        }
-        return text
+        return extractAssistantText(body)
       },
       { signal: request.signal, timeoutMs: options.timeoutMs, label: 'OpenAI request' },
     )
@@ -179,11 +176,7 @@ export function createOpenAiClient(
     completeAction,
     completeFinalResponse,
     repairAction(request) {
-      return completeAction({
-        ...request,
-        task: buildRepairTask(request),
-        stream: false,
-      })
+      return completeAction(buildRepairActionRequest(request))
     },
   }
 }

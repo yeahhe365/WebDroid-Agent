@@ -30,6 +30,18 @@ describe('settings persistence', () => {
     expect(loadSettings(memoryStorage())).toEqual(DEFAULT_SETTINGS)
   })
 
+  it('keeps explicitly cleared model fields empty after a reload', () => {
+    const storage = memoryStorage()
+    const modelConfig = { baseUrl: '', model: '', apiKey: 'sk-local' }
+    saveSettings({ ...DEFAULT_SETTINGS, modelConfig }, storage)
+    expect(loadSettings(storage).modelConfig).toEqual(modelConfig)
+  })
+
+  it('rounds fractional step limits in the same way as the settings field', () => {
+    expect(normalizeSettings({ maxSteps: 2.2 }).maxSteps).toBe(2)
+    expect(normalizeSettings({ maxSteps: 2.8 }).maxSteps).toBe(3)
+  })
+
   it('loads all persisted setting fields', () => {
     const persisted: AppSettings = {
       actionProtocol: 'webdroid_json',
@@ -94,6 +106,23 @@ describe('settings persistence', () => {
       apiKey: '',
       model: 'old-model',
     })
+  })
+
+  it.each([true, false])('merges the screen-tree preference independently from the model (local tree edit %s)', (localTree) => {
+    const previous = DEFAULT_SETTINGS
+    const tree = { ...previous, modelConfig: { ...previous.modelConfig, preferScreenTree: true } }
+    const model = {
+      ...previous,
+      modelConfig: { baseUrl: 'https://model.test/v1', model: 'updated', apiKey: '' },
+    }
+    const remote = localTree ? model : tree
+    const local = localTree ? tree : model
+    const storage = memoryStorage({ 'webdroid-agent-settings': JSON.stringify(remote) })
+    const apply = vi.fn()
+    expect(saveSettings(local, storage, previous, apply)).toBe(true)
+    const expected = { ...previous, modelConfig: { ...model.modelConfig, preferScreenTree: true } }
+    expect(loadSettings(storage)).toEqual(expected)
+    expect(apply).toHaveBeenCalledExactlyOnceWith(expected)
   })
 
   it('saves all settings under one key', () => {
@@ -429,8 +458,36 @@ describe('settings storage failures', () => {
     }),
   })
 
+  it('also handles browsers refusing access to the storage object itself', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new Error('Storage access blocked')
+      },
+    })
+    try {
+      expect(loadSettings()).toEqual(DEFAULT_SETTINGS)
+      expect(saveSettings(DEFAULT_SETTINGS)).toBe(false)
+    } finally {
+      if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor)
+      else Reflect.deleteProperty(globalThis, 'localStorage')
+    }
+  })
+
   it('boots with defaults when reading storage throws', () => {
     expect(loadSettings(throwingStorage())).toEqual(DEFAULT_SETTINGS)
+  })
+
+  it('keeps existing preferences intact if storage cannot be read before merging', () => {
+    const storage = memoryStorage({
+      'webdroid-agent-settings': JSON.stringify({ ...DEFAULT_SETTINGS, themeMode: 'dark' }),
+    })
+    vi.mocked(storage.getItem).mockImplementationOnce(() => { throw new Error('Read failed') })
+    const local = { ...DEFAULT_SETTINGS, maxSteps: 19 }
+    expect(saveSettings(local, storage, DEFAULT_SETTINGS, vi.fn())).toBe(false)
+    expect(storage.setItem).not.toHaveBeenCalled()
+    expect(loadSettings(storage).themeMode).toBe('dark')
   })
 
   it('reports a refused write instead of throwing', () => {

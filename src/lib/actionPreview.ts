@@ -38,13 +38,15 @@ export function buildActionPreview(action: AgentAction): string {
     case 'double_tap':
       return `double tap (${action.x}, ${action.y})${suffix}`
     case 'wait':
-      return `wait ${action.ms}ms${suffix}`
+      return action.untilText
+        ? `wait up to ${action.ms}ms until "${truncate(action.untilText, 48)}" ${action.absent ? 'disappears' : 'appears'}${suffix}`
+        : `wait ${action.ms}ms${suffix}`
     case 'take_over':
       return `take over: ${action.message}${suffix}`
     case 'note':
       return `note: ${action.message}${suffix}`
     case 'interact':
-      return `interact: ${action.message}${suffix}`
+      return `ask user: ${action.message}${action.options?.length ? ` (${action.options.join(' / ')})` : ''}${suffix}`
     case 'call_api':
       return `call api: ${action.instruction}${suffix}`
     case 'custom_tool':

@@ -12,35 +12,34 @@
 }
 
 .toast {
-  align-items: flex-start;
-  animation: toast-in 220ms var(--ease-out-expo);
+  --tone: var(--accent);
+  align-items: center;
   background: var(--panel-bg-elevated);
   border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-elevated);
   color: var(--text);
   display: flex;
-  gap: var(--space-2);
+  gap: var(--space-3);
   padding: var(--space-3);
   pointer-events: auto;
   width: 100%;
 }
 
-.toast-ok { border-left-color: var(--primary); }
-.toast-warn { border-left-color: var(--warn); }
-.toast-error { border-left-color: var(--danger); }
+.toast-ok { --tone: var(--status-ok-text); }
+.toast-warn { --tone: var(--warn); }
+.toast-error { --tone: var(--danger); }
 
 .toast-icon {
-  color: var(--accent);
+  align-items: center;
+  background: color-mix(in srgb, var(--tone) 10%, transparent);
+  border-radius: var(--radius-md);
+  color: var(--tone);
   display: flex;
-  flex: 0 0 auto;
-  padding-top: 1px;
+  flex: 0 0 34px;
+  height: 34px;
+  justify-content: center;
 }
-
-.toast-ok .toast-icon { color: var(--primary); }
-.toast-warn .toast-icon { color: var(--warn); }
-.toast-error .toast-icon { color: var(--danger); }
 
 .toast-copy {
   display: grid;
@@ -50,16 +49,16 @@
 }
 
 .toast-copy strong {
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   font-weight: var(--font-weight-semibold);
-  line-height: var(--leading-snug);
+  line-height: var(--leading-normal);
   overflow-wrap: anywhere;
 }
 
 .toast-copy span {
   color: var(--text-muted);
-  font-size: var(--text-xs);
-  line-height: var(--leading-snug);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
   overflow-wrap: anywhere;
 }
 
@@ -74,22 +73,12 @@
   width: 30px;
 }
 
-@keyframes toast-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 @media (max-width: 620px) {
   .toast-viewport {
     bottom: calc(env(safe-area-inset-bottom, 0px) + 88px);
     justify-items: stretch;
     left: var(--space-3);
+    margin-inline: auto;
     right: var(--space-3);
     top: auto;
     width: auto;

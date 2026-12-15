@@ -1,15 +1,12 @@
 .phone-stage {
   align-items: center;
-  background:
-    radial-gradient(ellipse 80% 60% at 50% 40%, rgba(91, 91, 214, 0.08), transparent 55%),
-    var(--surface-muted);
+  background-color: var(--subtle-bg);
   background-image:
-    radial-gradient(ellipse 80% 60% at 50% 40%, rgba(91, 91, 214, 0.08), transparent 55%),
-    radial-gradient(circle, var(--grid-line) 1px, transparent 1px);
-  background-size: auto, 20px 20px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-panel);
+    radial-gradient(ellipse 50% 58% at center, var(--subtle-bg) 20%, transparent 100%),
+    radial-gradient(circle, var(--grid-line) 1px, transparent 1.2px);
+  background-position: center;
+  background-size: auto, 22px 22px;
+  container-type: size;
   display: flex;
   justify-content: center;
   /* No height floor: `.phone-column` gives this panel the flexible row, so it
@@ -24,8 +21,7 @@
 }
 
 .app-shell-running .phone-stage {
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
-  box-shadow: var(--shadow-panel), 0 0 0 1px color-mix(in srgb, var(--accent) 10%, transparent);
+  box-shadow: inset 0 0 0 2px var(--accent-soft-border);
 }
 
 .phone-stage-fullscreen::before {
@@ -44,7 +40,7 @@
   background: var(--phone-shell);
   background-image: none;
   border: 6px solid var(--phone-shell);
-  border-radius: 38px;
+  border-radius: clamp(16px, 6cqh, 38px);
   box-shadow:
     0 1px 3px rgba(0, 0, 0, 0.12),
     0 8px 24px rgba(0, 0, 0, 0.18),
@@ -72,13 +68,6 @@
 }
 
 @media (min-width: 900px) {
-  /* Size containment makes the stage's own box the authority: its height comes
-     from the pinned column rather than from the frame inside it, and `cqw` /
-     `cqh` hand the frame both available dimensions to fit the phone into. */
-  .phone-stage {
-    container-type: size;
-  }
-
   /* As tall as the stage allows, but never taller than the width can carry at
      9:19.5. Between 900px and 1099px the phone column is capped at ~380px, and
      without this the frame kept the height it wanted and simply got clamped
@@ -88,42 +77,33 @@
   }
 }
 
-/* No running-mode width override: the frame is height-driven now, so a wider
-   phone is not reachable without also being taller - the fit rule above
-   already gives it the largest size the stage allows. */
-
-.phone-frame::after {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.10), transparent 30%);
-  content: "";
-  inset: 0;
-  pointer-events: none;
-  position: absolute;
-  z-index: 9;
-}
-
-.phone-frame::before {
-  display: none;
+/* Size the screen itself to its source. Leave space for the side controls,
+   shifting the device only when the normal right gutter is too narrow. */
+.phone-stage-has-screenshot { padding: 10px; }
+.phone-stage-has-screenshot .phone-frame:not(.phone-frame-fullscreen) {
+  --rail: 42px;
+  --screen: min((min(100cqh, 880px) - 12px) * var(--phone-aspect), 100cqw - var(--rail) - 12px);
+  aspect-ratio: var(--phone-aspect);
+  border-radius: clamp(8px, 3cqh, 20px);
+  box-sizing: content-box;
+  height: auto;
+  margin-right: max(0px, var(--screen) + 12px + 2 * var(--rail) - 100cqw);
+  padding: 0;
+  width: var(--screen);
 }
 
 .phone-frame.phone-frame-fullscreen {
   border-radius: 0;
   height: 100vh;
+  height: 100dvh;
   inset: 0;
   max-height: none;
   max-width: none;
-  padding: 0;
+  padding: 0 48px 0 0;
   position: fixed;
   transform: none;
   width: 100vw;
   z-index: var(--z-fullscreen);
-}
-
-.phone-frame.phone-frame-fullscreen::before {
-  display: none;
-}
-
-.phone-frame.phone-frame-fullscreen::after {
-  display: none;
 }
 
 .phone-frame.phone-frame-fullscreen .phone-viewport {
@@ -132,7 +112,10 @@
 
 .phone-viewport {
   background: var(--phone-screen);
-  border-radius: 30px;
+  border-radius: clamp(3px, 3cqh - 6px, 14px);
+  /* The zoom surface is capped at the scaled image size on each axis, so
+     letterbox margins never grow large enough to hide the image. */
+  container-type: size;
   height: 100%;
   overflow: auto;
   overscroll-behavior: contain;
@@ -207,6 +190,22 @@
   color: var(--accent-soft-text);
 }
 
+.phone-stale-preview {
+  align-content: center;
+  background: rgb(0 0 0 / 72%);
+  color: white;
+  display: grid;
+  font-size: var(--text-sm);
+  gap: var(--space-2);
+  inset: 0;
+  justify-items: center;
+  padding: var(--space-3);
+  position: absolute;
+  text-align: center;
+  text-wrap: balance;
+  z-index: 10;
+}
+
 .phone-screen-placeholder:not([aria-busy="true"]) .phone-empty-state > svg {
   color: var(--accent-soft-text);
 }
@@ -227,10 +226,10 @@
 
 .phone-connect-cta {
   align-items: center;
-  background: var(--primary);
+  background: var(--brand-fill);
   border: 0;
   border-radius: var(--radius-full);
-  color: var(--on-primary);
+  color: var(--on-brand);
   cursor: pointer;
   display: inline-flex;
   font-size: var(--text-xs);
@@ -244,7 +243,7 @@
 }
 
 .phone-connect-cta:hover:not(:disabled) {
-  background: var(--primary-hover);
+  background: var(--brand-hover);
 }
 
 .phone-connect-cta:disabled {
@@ -261,19 +260,20 @@
 
 .phone-zoom-controls {
   align-items: center;
-  background: var(--overlay);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
+  background: var(--panel-bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-md);
-  color: var(--modal-text);
+  color: var(--text);
   display: flex;
+  flex-direction: column;
   gap: var(--space-1);
   opacity: 0;
-  padding: var(--space-1);
+  padding: 4px 2px;
   pointer-events: none;
   position: absolute;
-  right: var(--space-2);
-  top: var(--space-2);
+  right: 6px;
+  top: 8px;
   transform: translateY(-4px);
   transition:
     opacity var(--duration-normal) var(--ease-productive),
@@ -288,17 +288,17 @@
 }
 
 .phone-stage-fullscreen .phone-zoom-controls {
+  opacity: 1;
+  pointer-events: auto;
   position: fixed;
-  right: 14px;
-  top: 14px;
-  z-index: 41;
+  z-index: calc(var(--z-fullscreen) + 1);
 }
 
 .phone-zoom-controls button {
-  background: rgba(255, 255, 255, 0.1);
-  border-color: var(--border-strong);
-  border-radius: var(--radius-md);
-  color: var(--modal-text);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
   height: 28px;
   min-height: 28px;
   padding: 0;
@@ -306,13 +306,33 @@
 }
 
 .phone-zoom-controls button:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.18);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .phone-zoom-controls span {
-  font: var(--text-xs)/1 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-  min-width: 38px;
+  font: 11px/1 var(--mono);
+  min-width: 33px;
   text-align: center;
+}
+
+@container (max-height: 150px) {
+  .phone-stage-has-screenshot .phone-frame:not(.phone-frame-fullscreen) { --rail: 76px; }
+  .phone-stage:not(.phone-stage-fullscreen) .phone-zoom-controls {
+    display: grid;
+    grid-template-columns: auto auto;
+  }
+  .phone-zoom-controls span { grid-column: 1 / -1; grid-row: 1; }
+}
+
+@media (orientation: portrait) {
+  .phone-frame.phone-frame-fullscreen { padding: 44px 0 0; }
+  .phone-stage-fullscreen .phone-zoom-controls {
+    flex-direction: row;
+    right: 50%;
+    top: 6px;
+    translate: 50%;
+  }
 }
 
 .phone-frame img {
@@ -429,22 +449,37 @@
   z-index: 4;
 }
 
+/* Let the action bar use the full stage even when the handset is very
+   small. Keep the screen itself clipped to its own rounded viewport. */
+.phone-frame:not(.phone-frame-fullscreen):has(.screenshot-command-draft) { position: static; }
+
 .screenshot-command-draft {
   align-items: center;
-  background: var(--overlay);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-md);
-  bottom: var(--space-2);
-  color: var(--modal-text);
+  background: var(--panel-bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-elevated);
+  bottom: 8px;
+  color: var(--text);
   display: grid;
   gap: var(--space-2);
   grid-template-columns: minmax(0, 1fr) auto auto;
-  left: var(--space-2);
+  left: 50%;
+  transform: translateX(-50%);
   padding: var(--space-2);
   position: absolute;
-  right: var(--space-2);
-  z-index: 8;
+  width: min(100cqw - var(--rail), 440px);
+  z-index: 11;
+}
+
+.screenshot-command-draft[data-above] { bottom: auto; top: 8px; }
+.phone-frame:not(.phone-frame-fullscreen) .screenshot-command-draft { left: calc(50% - var(--rail) / 2); }
+.phone-frame-fullscreen .screenshot-command-draft { width: min(440px, 94vw); }
+@media (orientation: portrait) {
+  .phone-frame-fullscreen .screenshot-command-draft[data-above] { top: 48px; }
+}
+@media (orientation: landscape) {
+  .phone-frame-fullscreen .screenshot-command-draft { left: calc(50% - 24px); width: min(440px, 100vw - 70px); }
 }
 
 /* The preview is how the user checks the coordinate before running it, so the whole
@@ -488,8 +523,7 @@
   }
 }
 
-/* A 320px phone leaves the screenshot about 120px wide, so the two buttons share
-   what is left; their icons are the first thing to go, not the labels. */
+/* Leave more room for the labels on very small displays. */
 @media (max-width: 380px) {
   .screenshot-command-draft button svg {
     display: none;
@@ -497,12 +531,17 @@
 }
 
 .screenshot-command-draft button {
-  background: rgba(255, 255, 255, 0.12);
-  border-color: var(--border-strong);
-  color: var(--modal-text);
-  min-height: 28px;
-  padding: 0 var(--space-2);
+  min-height: 34px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
 }
+
+.screenshot-command-draft button:first-of-type {
+  background: var(--brand-fill);
+  border-color: transparent;
+  color: var(--on-brand);
+}
+.screenshot-command-draft button:first-of-type:hover { background: var(--brand-hover); }
 
 .agent-cursor {
   position: absolute;
@@ -527,129 +566,87 @@
 
 
 
-/* ── Device dock (disconnected state) ─────────────────────────────
-   The phone frame is reserved for real screenshots. Before a device is
-   connected the stage becomes a focused connection surface instead of an
-   empty handset silhouette. */
+/* Keep the connection action visible when a short window shares space
+   with the direct controls. The artwork yields space first. */
 .device-dock {
-  align-content: center;
   display: grid;
-  gap: var(--space-3);
+  gap: 10px;
   justify-items: center;
-  max-width: 460px;
-  padding: var(--space-4);
+  max-height: 100%;
+  width: min(100%, 430px);
+  overflow: auto;
+  padding: 4px;
   text-align: center;
-  width: 100%;
 }
 
 .device-dock-visual {
-  align-items: center;
-  background:
-    radial-gradient(circle at 30% 20%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 65%),
-    var(--surface);
-  border: 1px solid var(--accent-soft-border);
-  border-radius: 26px;
-  box-shadow:
-    var(--shadow-sm),
-    0 10px 30px color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent-soft-text);
+  color: var(--accent);
   display: grid;
-  height: 84px;
   place-items: center;
-  position: relative;
-  width: 84px;
+  height: clamp(74px, 36cqh, 192px);
+  margin-bottom: 10px;
 }
 
-.device-dock-visual::before {
-  border: 1px dashed var(--accent-soft-border);
-  border-radius: 32px;
-  content: "";
-  inset: -12px;
-  position: absolute;
-}
-
-.device-dock-usb-badge {
-  align-items: center;
-  background: var(--primary);
-  border: 3px solid var(--panel-bg);
-  border-radius: var(--radius-full);
-  bottom: -7px;
-  box-shadow: var(--shadow-sm);
-  color: var(--on-primary);
-  display: grid;
-  height: 30px;
-  place-items: center;
-  position: absolute;
-  right: -7px;
-  width: 30px;
-}
-
-.device-dock-eyebrow {
-  color: var(--accent-soft-text);
-  font-size: var(--text-2xs);
-  font-weight: var(--font-weight-semibold);
-  letter-spacing: 0.14em;
-  margin: var(--space-1) 0 0;
-  text-transform: uppercase;
+.device-dock-visual img {
+  transform: rotate(8deg);
+  filter: drop-shadow(0 9px 12px var(--shade-deep));
+  height: inherit;
+  width: auto;
 }
 
 .device-dock-title {
   color: var(--text);
-  font-size: var(--text-2xl);
-  font-weight: var(--font-weight-bold);
-  letter-spacing: normal;
-  line-height: var(--leading-tight);
+  font-size: clamp(18px, 4.4cqw, 23px);
+  font-weight: 600;
+  letter-spacing: -.02em;
+  line-height: 1.3;
   margin: 0;
-  max-width: 22ch;
   text-wrap: balance;
 }
 
-.device-dock-body {
-  color: var(--text-secondary);
-  font-size: var(--text-sm);
+.device-dock-body,
+.device-dock-note {
+  color: var(--text-muted);
+  font-size: var(--text-md);
   line-height: var(--leading-relaxed);
   margin: 0;
-  max-width: 40ch;
-  text-wrap: pretty;
+  max-width: 100%;
+  text-wrap: balance;
 }
 
 .device-dock-cta {
-  font-size: var(--text-sm);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-accent);
+  font-size: var(--text-md);
   gap: var(--space-2);
-  min-height: 42px;
-  padding: 0 var(--space-5);
+  margin: 12px 0 4px;
+  min-height: 44px;
+  padding: 0 28px;
 }
 
-.device-dock-points {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  justify-content: center;
-  list-style: none;
-  margin: var(--space-1) 0 0;
-  padding: 0;
+.device-dock-cta svg { width: 18px; height: 18px; }
+.device-dock-note { font-size: var(--text-xs); color: var(--text-soft); }
+
+@container (max-height: 385px) {
+  .device-dock { gap: 7px; }
+  .device-dock-visual { height: min(30cqh, 102px); margin: 0; }
+  .device-dock-body { font-size: 13px; }
+  .device-dock-cta { margin: 6px 0; min-height: 40px; }
 }
 
-.device-dock-points li {
-  align-items: center;
-  background: var(--surface-muted);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-full);
-  color: var(--text-secondary);
-  display: inline-flex;
-  font-size: var(--text-xs);
-  gap: var(--space-1);
-  padding: 4px var(--space-2);
+@container (max-height: 285px) {
+  .device-dock-visual { height: clamp(40px, 100cqh - 163px, 72px); }
+  .device-dock-body { display: none; }
+  .device-dock-title { font-size: 17px; }
+  .device-dock-cta { margin: 2px 0; }
 }
 
-.device-dock-points svg {
-  color: var(--primary);
+@container (max-height: 206px) {
+  .device-dock:not([aria-busy]) .device-dock-visual { display: none; }
+  .device-dock-visual { height: 32px; }
+  .device-dock { gap: 5px; }
 }
 
-.device-dock-note {
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-  line-height: var(--leading-normal);
-  margin: 0;
-  max-width: 42ch;
+@media (hover: none) {
+  .phone-zoom-controls { opacity: 1; pointer-events: auto; transform: none; }
 }

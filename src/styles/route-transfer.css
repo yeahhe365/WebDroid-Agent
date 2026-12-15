@@ -1,0 +1,17 @@
+.route-filename {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+.route-transfer ol { padding-inline-start: 22px; }
+.route-transfer li::marker { color: var(--text-muted); }
+.route-transfer li + li { margin-top: 6px; }
+@container (max-width: 440px) {
+  .route-transfer li small { display: block; }
+  .route-transfer button { min-height: 40px; }
+  .route-transfer .studio-row:last-child button { flex: auto; }
+}

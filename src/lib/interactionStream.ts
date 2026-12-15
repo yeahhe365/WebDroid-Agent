@@ -41,11 +41,7 @@ export function buildInteractionStream(thread: AgentThread): InteractionStreamIt
     if (seenTurnIds.has(turn.id)) {
       return
     }
-    items.push({
-      type: 'step',
-      id: `step-${turn.id}`,
-      turn,
-    })
+    items.push(stepToItem(turn))
     seenTurnIds.add(turn.id)
   }
 
@@ -80,24 +76,50 @@ export function buildInteractionStream(thread: AgentThread): InteractionStreamIt
     }
   }
 
+  // The store retains a shorter tail of events than messages and turns. Only
+  // the tail has a precise cross-stream order. Rebuild the older prefix in
+  // message order, using each turn's recorded request to attach its steps.
+  const earlierTurns = thread.turns.filter((turn) => !seenTurnIds.has(turn.id))
+  const prefix: InteractionStreamItem[] = []
+  let inEventTail = false
+  let index = 0
   for (const message of thread.messages) {
-    if (message.role === 'user') {
-      pushMessage(message)
+    if (seenMessageIds.has(message.id)) {
+      inEventTail = true
+      continue
     }
-  }
-
-  for (const turn of thread.turns) {
-    pushStep(turn)
-  }
-
-  for (const message of thread.messages) {
     if (message.role === 'observation' && mirroredObservationResults.has(message.content.trim())) {
       continue
     }
-    pushMessage(message)
+    // Legacy observations can also be appended without a matching event.
+    if (inEventTail) {
+      pushMessage(message)
+      continue
+    }
+    prefix.push(messageToItem(message))
+    if (message.role !== 'user') {
+      continue
+    }
+    while (index < earlierTurns.length) {
+      const turn = earlierTurns[index]
+      if (turn.latestUserMessage && turn.latestUserMessage !== message.content.trim()) {
+        break
+      }
+      prefix.push(stepToItem(turn))
+      index += 1
+      if (turn.action.action === 'done') {
+        break
+      }
+    }
   }
+  if (prefix.length === 0 && earlierTurns.length === 0) {
+    return items
+  }
+  return [...prefix, ...earlierTurns.slice(index).map(stepToItem), ...items]
+}
 
-  return items
+function stepToItem(turn: AgentTurn): InteractionStreamItem {
+  return { type: 'step', id: `step-${turn.id}`, turn }
 }
 
 function messageToItem(message: AgentConversationMessage): InteractionStreamItem {

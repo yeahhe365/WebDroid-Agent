@@ -6,6 +6,7 @@ import {
   AUTO_RECOVERABLE_FAILURES,
   classifyThrownFailure,
   isAutoRecoverableExecutionFailure,
+  isDeviceWriteOutcomeUnknown,
   isFailureClass,
 } from './failureTaxonomy'
 
@@ -13,6 +14,8 @@ describe('classifyThrownFailure', () => {
   it('splits device errors by kind', () => {
     expect(classifyThrownFailure(new DeviceBackendError('adb failed'))).toBe('device_io')
     expect(classifyThrownFailure(new DeviceBackendError('slow', 'timeout'))).toBe('device_timeout')
+    expect(classifyThrownFailure(new DeviceBackendError('tap uncertain', 'timeout', undefined, 'unknown'))).toBe('device_write_unknown')
+    expect(classifyThrownFailure(new DeviceBackendError('tap not sent', 'io', undefined, 'not_sent'))).toBe('device_not_sent')
   })
 
   it('classifies transport, validation and abort failures', () => {
@@ -45,13 +48,32 @@ describe('auto-recoverable whitelist', () => {
     expect([...AUTO_RECOVERABLE_FAILURES].sort()).toEqual([
       'action_stale',
       'device_io',
+      'device_not_sent',
       'device_timeout',
     ])
   })
 
-  it('retries device failures but not unsupported or unknown ones', () => {
-    expect(isAutoRecoverableExecutionFailure({ toolName: 'tap', success: false, summary: 'x', failureKind: 'device_timeout' })).toBe(true)
-    expect(isAutoRecoverableExecutionFailure({ toolName: 'tap', success: false, summary: 'x', failureKind: 'device_io' })).toBe(true)
+  it('never retries a write with an unknown outcome but allows a known-unsent write to replan', () => {
+    const unknown = { toolName: 'tap', success: false, summary: 'check first', failureKind: 'device_write_unknown' as const }
+    const timeout = { toolName: 'input_text', success: false, summary: 'timeout', failureKind: 'device_timeout' as const }
+    const notSent = { toolName: 'tap', success: false, summary: 'not sent', failureKind: 'device_not_sent' as const }
+    expect(isDeviceWriteOutcomeUnknown(unknown)).toBe(true)
+    expect(isDeviceWriteOutcomeUnknown(timeout)).toBe(true)
+    expect(isAutoRecoverableExecutionFailure(unknown)).toBe(false)
+    expect(isAutoRecoverableExecutionFailure(timeout)).toBe(false)
+    expect(isAutoRecoverableExecutionFailure(notSent)).toBe(true)
+    expect(isDeviceWriteOutcomeUnknown({ ...timeout, toolName: 'view_screenshot' })).toBe(false)
+  })
+
+  it.each(['device_io', 'device_timeout'] as const)('only retries read-only tools on %s', (failureKind) => {
+    const result = { success: false, summary: 'x', failureKind }
+    expect(isAutoRecoverableExecutionFailure({ ...result, toolName: 'view_screenshot' })).toBe(true)
+    expect(isAutoRecoverableExecutionFailure({ ...result, toolName: 'wait' })).toBe(true)
+    expect(isAutoRecoverableExecutionFailure({ ...result, toolName: 'tap' })).toBe(false)
+    expect(isAutoRecoverableExecutionFailure({ ...result, toolName: 'sequence' })).toBe(false)
+  })
+
+  it('does not retry unsupported or unclassified failures', () => {
     expect(isAutoRecoverableExecutionFailure({ toolName: 'call_api', success: false, summary: 'x', failureKind: 'unsupported_action' })).toBe(false)
     expect(isAutoRecoverableExecutionFailure({ toolName: 'tap', success: false, summary: 'x' })).toBe(false)
   })
@@ -61,6 +83,8 @@ describe('isFailureClass', () => {
   it('accepts known classes and rejects everything else', () => {
     expect(isFailureClass('device_timeout')).toBe(true)
     expect(isFailureClass('device_unavailable')).toBe(false)
+    expect(isFailureClass('device_write_unknown')).toBe(true)
+    expect(isFailureClass('device_not_sent')).toBe(true)
     expect(isFailureClass(42)).toBe(false)
   })
 })

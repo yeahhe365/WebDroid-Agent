@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { APP_COPY } from '../lib/appCopy'
 import { DevicePanel } from './DevicePanel'
 
@@ -60,6 +60,10 @@ function renderDevicePanel(overrides: Partial<DevicePanelTestProps> = {}) {
 }
 
 describe('DevicePanel', () => {
+  beforeEach(() => {
+    Object.defineProperty(globalThis.navigator, 'usb', { configurable: true, value: {} })
+  })
+
   afterEach(() => {
     cleanup()
   })
@@ -121,5 +125,13 @@ describe('DevicePanel', () => {
     expect(screen.getByRole('button', { name: '连接' }).className).toContain('primary')
     expect(screen.queryByRole('button', { name: '断开' })).toBeNull()
     expect(screen.queryByRole('button', { name: '截图' })).toBeNull()
+  })
+
+  it('disables connection and explains the browser requirement without WebUSB', () => {
+    Object.defineProperty(globalThis.navigator, 'usb', { configurable: true, value: undefined })
+    renderDevicePanel()
+
+    expect(screen.getByRole('button', { name: '连接' })).toHaveProperty('disabled', true)
+    expect(screen.getByText(APP_COPY['zh-CN'].setupWebUsbMissing)).toBeTruthy()
   })
 })

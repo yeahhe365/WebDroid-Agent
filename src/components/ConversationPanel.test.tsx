@@ -1,19 +1,25 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeviceScreenshot } from '../adapters/deviceTypes'
 import type { AgentStep } from '../lib/agent'
 import type { AgentAction } from '../lib/actionTypes'
 import { APP_COPY } from '../lib/appCopy'
+import { saveTaskTemplate } from '../lib/taskTemplates'
 import {
   createAgentThread,
+  recordThreadStatus,
   recordThreadTurnExecution,
+  recordThreadUserMessage,
   startThreadTurn,
 } from '../lib/agentThread'
 import { buildInteractionStream } from '../lib/interactionStream'
+import { beginThreadRun } from '../lib/taskRuns'
 import { ConversationPanel } from './ConversationPanel'
+// Transform the markdown dependencies before the first timed DOM assertion.
+import './MarkdownContent'
 import { AppProvider } from './AppContext'
 
 const screenshot: DeviceScreenshot = {
@@ -26,6 +32,18 @@ const chatComposerCss = readFileSync('src/styles/chat-composer.css', 'utf8')
 const chatPanelCss = readFileSync('src/styles/chat-panel.css', 'utf8')
 const chatHistoryCss = readFileSync('src/styles/chat-history.css', 'utf8')
 const conversationPanelCss = readFileSync('src/styles/conversation-panel.css', 'utf8')
+
+function createTestStorage(): Storage {
+  const values = new Map<string, string>()
+  return {
+    get length() { return values.size },
+    clear: () => values.clear(),
+    getItem: (key) => values.get(key) ?? null,
+    key: (index) => [...values.keys()][index] ?? null,
+    removeItem: (key) => values.delete(key),
+    setItem: (key, value) => values.set(key, String(value)),
+  }
+}
 
 function renderConversationPanel(
   overrides: Partial<Parameters<typeof ConversationPanel>[0]> = {},
@@ -63,10 +81,12 @@ describe('ConversationPanel', () => {
   beforeEach(() => {
     // ponytail: jsdom's window.confirm returns undefined (falsy); delete-flow tests need true.
     vi.stubGlobal('confirm', () => true)
+    vi.stubGlobal('localStorage', createTestStorage())
   })
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.useRealTimers()
     cleanup()
   })
 
@@ -82,11 +102,9 @@ describe('ConversationPanel', () => {
     expect(historyToggle.className).toContain('chat-history-toggle')
     expect(historyToggle.className).toContain('icon-button')
     expect(toggleIcon?.getAttribute('viewBox')).toBe('0 0 24 24')
-    expect(toggleIcon?.querySelectorAll('line')).toHaveLength(2)
-    expect(toggleIcon?.querySelector('line[x1="4"][x2="20"][y1="8"][y2="8"]')).toBeTruthy()
-    expect(
-      toggleIcon?.querySelector('line[x1="4"][x2="14"][y1="16"][y2="16"]'),
-    ).toBeTruthy()
+    expect(historyToggle.textContent).toContain('History')
+    expect(historyToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(toggleIcon?.getAttribute('aria-hidden')).toBe('true')
     expect(screen.getByRole('heading', { name: 'Chat' }).className).toContain('visually-hidden')
     expect((title as HTMLElement).querySelector('.panel-title-main > svg')).toBeNull()
     expect(within(title as HTMLElement).getByRole('button', { name: /new chat/i })).toBeTruthy()
@@ -98,6 +116,47 @@ describe('ConversationPanel', () => {
     expect(screen.queryByText('Advanced/debug')).toBeNull()
     expect(screen.queryByRole('button', { name: /plan next step/i })).toBeNull()
     expect(screen.queryByRole('button', { name: /run agent/i })).toBeNull()
+  })
+
+  it.each([
+    { deviceConnected: false, hasModelConfig: false },
+    { deviceConnected: true, hasModelConfig: false },
+    { deviceConnected: false, hasModelConfig: true },
+  ])('drafts examples until both the device and model are ready (%o)', (readiness) => {
+    const onSubmitChatMessage = vi.fn()
+    renderConversationPanel({ ...readiness, onSubmitChatMessage })
+    const copy = APP_COPY['en-US']
+    const prompt = copy.quickStartPrompts[0]
+
+    fireEvent.click(screen.getByRole('button', { name: copy.useExamplePrompt(prompt) }))
+    expect(screen.getByRole('button', { name: copy.useExamplePrompt(prompt) }).textContent).toContain(copy.exampleDraftAction)
+
+    const composer = screen.getByRole('textbox', { name: copy.chatMessage })
+    expect(composer).toHaveProperty('value', prompt)
+    expect(document.activeElement).toBe(composer)
+    expect(onSubmitChatMessage).not.toHaveBeenCalled()
+  })
+
+  it('preserves an edited draft when picking an example before setup', () => {
+    renderConversationPanel()
+    const copy = APP_COPY['en-US']
+    const composer = screen.getByRole('textbox', { name: copy.chatMessage })
+    fireEvent.change(composer, { target: { value: 'First open the browser.' } })
+    const prompt = copy.quickStartPrompts[1]
+    fireEvent.click(screen.getByRole('button', { name: copy.useExamplePrompt(prompt) }))
+    expect(composer).toHaveProperty('value', `First open the browser.\n${prompt}`)
+  })
+
+  it('runs examples directly when both the device and model are ready', () => {
+    const onSubmitChatMessage = vi.fn()
+    renderConversationPanel({ deviceConnected: true, hasModelConfig: true, onSubmitChatMessage })
+    const copy = APP_COPY['en-US']
+    const prompt = copy.quickStartPrompts[0]
+
+    fireEvent.click(screen.getByRole('button', { name: copy.runExamplePrompt(prompt) }))
+    expect(screen.getByRole('button', { name: copy.runExamplePrompt(prompt) }).textContent).toContain(copy.exampleRunAction)
+
+    expect(onSubmitChatMessage).toHaveBeenCalledWith(prompt)
   })
 
   it('shows pause and stop controls while a run is active', () => {
@@ -183,6 +242,25 @@ describe('ConversationPanel', () => {
     expect(onCloseHistorySidebar).toHaveBeenCalledTimes(1)
   })
 
+  it('reveals an older matching reply without reloading or sending anything in the current chat', async () => {
+    const messages = Array.from({ length: 165 }, (_, index) => ({
+      id: String(index), role: 'assistant' as const, content: index ? `Reply ${index}` : 'Train D581',
+    }))
+    const select = vi.fn(), submit = vi.fn()
+    const summaries = [{ id: 'thread-current', title: 'Travel', task: 'Travel', status: 'done' as const, createdAt: 1, updatedAt: 2 }]
+    const view = renderConversationPanel({
+      conversation: messages, threadSummaries: summaries, historySidebarOpen: true,
+      onSelectThread: select, onSubmitChatMessage: submit, loadHistoryMessages: async () => messages,
+    })
+    const input = await screen.findByRole('textbox', { name: /search chat history/i })
+    expect(view.container.querySelector('[data-message-id="0"]')).toBeNull()
+    fireEvent.change(input, { target: { value: 'd581' } })
+    fireEvent.click(await screen.findByRole('button', { name: /open chat travel.*D581/i }))
+    expect(view.container.querySelector('[data-message-id="0"]')).toBeTruthy()
+    expect(select).not.toHaveBeenCalled()
+    expect(submit).not.toHaveBeenCalled()
+  })
+
   it('shows the searched term in the chat history empty state and clears it', async () => {
     renderConversationPanel({
       historySidebarOpen: true,
@@ -261,8 +339,8 @@ describe('ConversationPanel', () => {
 
   it('uses the AMC-style chat input shell', () => {
     expect(chatComposerCss).toMatch(/\.chat-composer\s*\{[\s\S]*position:\s*relative/)
-    expect(chatComposerCss).not.toMatch(/\.chat-composer\s*\{[\s\S]*position:\s*absolute/)
-    expect(chatComposerCss).not.toMatch(/\.chat-composer\s*\{[\s\S]*pointer-events:\s*none/)
+    expect(chatComposerCss).not.toMatch(/\.chat-composer\s*\{[^}]*position:\s*absolute/)
+    expect(chatComposerCss).not.toMatch(/\.chat-composer\s*\{[^}]*pointer-events:\s*none/)
     expect(chatComposerCss).toMatch(
       /\.chat-input-frame\s*\{[\s\S]*background:\s*var\(--field-bg\)/,
     )
@@ -308,6 +386,65 @@ describe('ConversationPanel', () => {
     expect(link.getAttribute('href')).toBe('https://example.com')
     expect(link.getAttribute('target')).toBe('_blank')
     expect(chatStream.querySelector('script')).toBeNull()
+  })
+
+  it('shows separate process links for completed and failed zero-step runs in conversation order', async () => {
+    const thread = createAgentThread('First request', { now: 1000 })
+    beginThreadRun(thread, { runId: 'empty-done', modelConfig: { model: 'm' }, now: 1100 })
+    recordThreadStatus(thread, 'done', undefined, { now: 1200 })
+    recordThreadUserMessage(thread, 'Second request', { now: 1200 })
+    beginThreadRun(thread, { runId: 'empty-error', modelConfig: { model: 'm' }, now: 1200 })
+    recordThreadStatus(thread, 'error', 'Offline', { now: 1200 })
+    const onOpenRunLog = vi.fn()
+    renderConversationPanel({
+      thread, conversation: thread.messages, interactionItems: buildInteractionStream(thread), onOpenRunLog,
+      sessionSummary: {
+        status: 'error', stepNumber: 0, turnCount: 0, runStepCount: 0, updatedAt: 1200,
+        pendingUserMessageCount: 0, contextCompactedThroughStep: 0,
+      },
+    })
+    const done = await screen.findByRole('region', { name: 'Done' })
+    const failed = await screen.findByRole('region', { name: APP_COPY['en-US'].sessionStatusError })
+    expect(screen.getAllByText('0 steps')).toHaveLength(2)
+    expect(done.querySelector('.run-progress-summary-icon.success')).toBeTruthy()
+    expect(failed.querySelector('.run-progress-summary-icon.failed')).toBeTruthy()
+    const secondRequest = await screen.findByText('Second request')
+    expect(done.compareDocumentPosition(secondRequest) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(secondRequest.compareDocumentPosition(failed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(within(done).getByRole('button', { name: 'View process' }))
+    fireEvent.click(within(failed).getByRole('button', { name: 'View process' }))
+    expect(onOpenRunLog.mock.calls).toEqual([['empty-done'], ['empty-error']])
+  })
+
+  it('keeps a finished answer without checkable evidence marked for review', async () => {
+    const thread = createAgentThread('Read settings')
+    beginThreadRun(thread, { runId: 'unverified', modelConfig: { model: 'm' } })
+    const action = { action: 'done', summary: 'Finished' } as const
+    const turn = startThreadTurn(thread, {
+      index: 1, task: thread.task, promptContext: '', modelOutput: JSON.stringify(action),
+      action, executionAction: action, preview: 'Finished',
+      deviceSnapshot: { currentApp: 'Settings', deviceState: { app: 'Settings' } },
+      timing: { captureMs: 1, currentAppMs: 1, modelMs: 1, parseMs: 1, totalMs: 4 },
+    })
+    recordThreadTurnExecution(thread, turn.id, {
+      status: 'done', review: {
+        verified: false, reason: 'unchecked', sources: [],
+        grounding: { ok: true, checkedValues: 0, violations: [] },
+      },
+    })
+    recordThreadStatus(thread, 'done')
+    renderConversationPanel({
+      thread, conversation: thread.messages, interactionItems: buildInteractionStream(thread),
+      sessionSummary: {
+        status: 'done', stepNumber: 1, turnCount: 1, runStepCount: 1, updatedAt: thread.updatedAt,
+        pendingUserMessageCount: 0, contextCompactedThroughStep: 0,
+      },
+    })
+    const block = await screen.findByRole('region', { name: 'Unfinished' })
+    expect(within(block).getByText('Needs review')).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toContain('Needs review')
+    expect(document.querySelector('.run-progress-summary-icon.success')).toBeNull()
+    expect(screen.queryByText('0 steps')).toBeNull()
   })
 
   it('renders agent steps with their execution result in the chat stream', async () => {
@@ -446,6 +583,26 @@ describe('ConversationPanel', () => {
     expect(onResumeRun).toHaveBeenCalledTimes(1)
   })
 
+  it('opens the original run for an unconfirmed phone action without starting another task', async () => {
+    const onResumeRun = vi.fn()
+    const onSubmitChatMessage = vi.fn()
+    const onOpenRunLog = vi.fn()
+    renderConversationPanel({
+      onResumeRun, onSubmitChatMessage, onOpenRunLog, runId: 'original-run',
+      sessionSummary: {
+        status: 'awaiting_review', latestFailureClass: 'device_write_unknown', latestReviewKind: 'other',
+        stepNumber: 2, turnCount: 2, pendingUserMessageCount: 0, contextCompactedThroughStep: 0,
+        runStepCount: 2, updatedAt: 2000,
+      },
+    })
+    const card = await screen.findByRole('article', { name: 'Check the result on your phone' })
+    expect(within(card).getAllByRole('button')).toHaveLength(1)
+    fireEvent.click(within(card).getByRole('button', { name: 'Open run log' }))
+    expect(onOpenRunLog).toHaveBeenCalledExactlyOnceWith('original-run')
+    expect(onResumeRun).not.toHaveBeenCalled()
+    expect(onSubmitChatMessage).not.toHaveBeenCalled()
+  })
+
   it('draws a subtle divider below the chat header', () => {
     expect(chatPanelCss).toMatch(/\.chat-shell-header\s*\{[^}]*border-bottom/)
   })
@@ -467,6 +624,36 @@ describe('ConversationPanel', () => {
     expect(onSubmitChatMessage).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['connect-device', 'update-history', 'capture-screen', 'run-agent'] as const)(
+    'keeps a draft while %s cannot accept messages', (id) => {
+      const onSubmitChatMessage = vi.fn()
+      renderConversationPanel({
+        busyTask: { id, label: 'Busy', startedAt: 1000 },
+        runStopping: id === 'run-agent',
+        onSubmitChatMessage,
+      })
+      const input = screen.getByRole('textbox', { name: /chat message/i })
+      fireEvent.change(input, { target: { value: 'Keep this draft' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      expect(onSubmitChatMessage).not.toHaveBeenCalled()
+      expect(input).toHaveProperty('value', 'Keep this draft')
+      const button = screen.getByRole('button', { name: id === 'run-agent' ? 'Stopping…' : 'Send' })
+      expect(button).toHaveProperty('disabled', true)
+    },
+  )
+
+  it('keeps IME confirmation and repeated Enter from submitting incomplete text', () => {
+    const onSubmitChatMessage = vi.fn()
+    renderConversationPanel({ onSubmitChatMessage })
+    const input = screen.getByRole('textbox', { name: /chat message/i })
+    fireEvent.change(input, { target: { value: '打开设置' } })
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    fireEvent.keyDown(input, { key: 'Enter', repeat: true })
+    expect(onSubmitChatMessage).not.toHaveBeenCalled()
+    expect(input).toHaveProperty('value', '打开设置')
+  })
+
   it('shows a stop button in the send position while the agent run is active', () => {
     const onStopRun = vi.fn()
     const onSubmitChatMessage = vi.fn()
@@ -484,6 +671,274 @@ describe('ConversationPanel', () => {
 
     expect(onStopRun).toHaveBeenCalledTimes(1)
     expect(onSubmitChatMessage).not.toHaveBeenCalled()
+  })
+
+  it('lets a running task explicitly receive a supplement or queue a new task with its run id', () => {
+    const onSubmitChatMessage = vi.fn()
+    renderConversationPanel({
+      busyTask: { id: 'run-agent', label: 'Run agent', startedAt: 1000 },
+      runId: 'run-active',
+      onSubmitChatMessage,
+    })
+
+    const input = screen.getByRole('textbox', { name: /chat message/i })
+    const supplementMode = screen.getByRole('button', { name: 'Supplement this run' })
+    const queueMode = screen.getByRole('button', { name: 'Queue next task' })
+    expect(queueMode.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(supplementMode)
+    expect(supplementMode.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.change(input, { target: { value: 'Only show options for today.' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSubmitChatMessage).toHaveBeenCalledWith(
+      'Only show options for today.',
+      'supplement',
+      'run-active',
+    )
+
+    fireEvent.change(input, { target: { value: 'Open calendar next.' } })
+    fireEvent.click(queueMode)
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }))
+    expect(onSubmitChatMessage).toHaveBeenLastCalledWith('Open calendar next.', 'queue', 'run-active')
+  })
+
+  it('shows supplement receipt and adoption status including its step', () => {
+    renderConversationPanel({
+      supplements: [
+        { id: 's1', message: 'Only today', status: 'received' },
+        { id: 's2', message: 'Prefer downtown', status: 'applied', step: 4 },
+        { id: 's3', message: 'Old request', status: 'unapplied' },
+      ],
+    })
+
+    expect(screen.getByText('Only today')).toBeTruthy()
+    expect(screen.getByText('Received')).toBeTruthy()
+    expect(screen.getByText('Applied from step 4')).toBeTruthy()
+    expect(screen.getByText('Not applied')).toBeTruthy()
+  })
+
+  it('uses a structured question card for editable options and sends a separate next task to the queue', async () => {
+    const onResolveExchange = vi.fn()
+    const onSubmitChatMessage = vi.fn()
+    renderConversationPanel({
+      runId: 'run-question',
+      deviceConnected: true,
+      hasModelConfig: true,
+      busyTask: { id: 'run-agent', label: 'Run agent', startedAt: 1000 },
+      exchange: {
+        id: 'exchange-2',
+        kind: 'question',
+        message: 'Which matching account should I select?',
+        options: ['Personal account', 'Work account'],
+      },
+      onResolveExchange,
+      onSubmitChatMessage,
+    })
+
+    expect(await screen.findByRole('heading', { name: 'The agent needs an answer' })).toBeTruthy()
+    expect(screen.getByText('Next task · queued while this request is waiting')).toBeTruthy()
+    const answer = screen.getByRole('textbox', { name: 'Your answer' })
+    fireEvent.click(screen.getByRole('button', { name: 'Work account' }))
+    expect(answer).toHaveProperty('value', 'Work account')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Chat message' }), {
+      target: { value: 'Search for another account later.' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }))
+    expect(onSubmitChatMessage).toHaveBeenCalledWith('Search for another account later.', 'queue', 'run-question')
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    expect(onResolveExchange).toHaveBeenCalledWith('exchange-2', 'answered', 'Work account')
+  })
+
+  it.each([true, false])('keeps a follow-up draft out of the offline queue (phone connected: %s)', (deviceConnected) => {
+    const onSubmitChatMessage = vi.fn()
+    renderConversationPanel({
+      runId: 'run-takeover', deviceConnected, hasModelConfig: !deviceConnected,
+      exchange: { id: 'awaiting-user', kind: 'takeover', message: 'Choose a seat' },
+      onSubmitChatMessage,
+    })
+    const copy = APP_COPY['en-US']
+    expect(screen.getByText(copy.chatQueueOffline)).toBeTruthy()
+    expect(screen.queryByText(copy.chatIntentNextTask)).toBeNull()
+    const composer = screen.getByRole('textbox', { name: 'Chat message' })
+    expect(composer.getAttribute('placeholder')).toBe(deviceConnected ? copy.chatPlaceholderNeedsModel : copy.chatPlaceholderNeedsDevice)
+    fireEvent.change(composer, { target: { value: 'Open calendar' } })
+    fireEvent.keyDown(composer, { key: 'Enter' })
+    expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty('disabled', true)
+    expect(composer).toHaveProperty('value', 'Open calendar')
+    expect(onSubmitChatMessage).not.toHaveBeenCalled()
+  })
+
+  it('does not silently requeue an unsent supplement after its run ends', () => {
+    const onSubmitChatMessage = vi.fn()
+    const props: Parameters<typeof ConversationPanel>[0] = {
+      activeThreadId: 'thread-current',
+      busyTask: { id: 'run-agent', label: 'Run agent', startedAt: 1000 },
+      conversation: [],
+      runId: 'run-ended',
+      historySidebarOpen: false,
+      onCloseHistorySidebar: vi.fn(),
+      onDeleteThread: vi.fn(),
+      onExecutePendingStep: vi.fn(),
+      onOpenRunLog: vi.fn(),
+      onPauseRun: vi.fn(),
+      onResumeRun: vi.fn(),
+      onSelectThread: vi.fn(),
+      onStartNewChat: vi.fn(),
+      onStopRun: vi.fn(),
+      onSubmitChatMessage,
+      onToggleHistorySidebar: vi.fn(),
+      pendingStep: null,
+      queuedChatMessageCount: 0,
+      threadSummaries: [],
+    }
+    const { rerender } = render(
+      <AppProvider value={{ copy: APP_COPY['en-US'], locale: 'en-US' }}>
+        <ConversationPanel {...props} />
+      </AppProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Supplement this run' }))
+    const input = screen.getByRole('textbox', { name: 'Chat message' })
+    fireEvent.change(input, { target: { value: 'Keep the same filters.' } })
+    rerender(
+      <AppProvider value={{ copy: APP_COPY['en-US'], locale: 'en-US' }}>
+        <ConversationPanel {...props} busyTask={null} />
+      </AppProvider>,
+    )
+    expect(screen.getByText('This run has ended. Choose “Queue next task” before sending.')).toBeTruthy()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSubmitChatMessage).not.toHaveBeenCalled()
+    expect(input).toHaveProperty('value', 'Keep the same filters.')
+    fireEvent.click(screen.getByRole('button', { name: 'Queue next task' }))
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }))
+    expect(onSubmitChatMessage).toHaveBeenCalledWith('Keep the same filters.')
+  })
+
+  it('routes manual phone takeover outcomes by exchange id and automatically reports timeout', async () => {
+    const onResolveExchange = vi.fn()
+    renderConversationPanel({
+      exchange: {
+        id: 'takeover-7',
+        kind: 'takeover',
+        message: 'Complete verification in the banking app.',
+      },
+      onResolveExchange,
+    })
+    expect(await screen.findByRole('heading', { name: 'Take over the phone' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
+    expect(onResolveExchange).toHaveBeenCalledWith('takeover-7', 'skipped', undefined)
+
+    cleanup()
+    onResolveExchange.mockClear()
+    vi.useFakeTimers()
+    const expiresAt = Date.now() + 1000
+    renderConversationPanel({
+      exchange: { id: 'takeover-expired', kind: 'takeover', message: 'Handle this', expiresAt },
+      onResolveExchange,
+    })
+    await act(async () => Promise.resolve())
+    act(() => vi.advanceTimersByTime(1000))
+    expect(onResolveExchange).toHaveBeenCalledWith('takeover-expired', 'timeout')
+  })
+
+  it('preserves each chat draft independently while switching threads', () => {
+    const props: Parameters<typeof ConversationPanel>[0] = {
+      activeThreadId: 'thread-a',
+      busyTask: null,
+      conversation: [],
+      historySidebarOpen: false,
+      onCloseHistorySidebar: vi.fn(),
+      onDeleteThread: vi.fn(),
+      onExecutePendingStep: vi.fn(),
+      onOpenRunLog: vi.fn(),
+      onPauseRun: vi.fn(),
+      onResumeRun: vi.fn(),
+      onSelectThread: vi.fn(),
+      onStartNewChat: vi.fn(),
+      onStopRun: vi.fn(),
+      onSubmitChatMessage: vi.fn(),
+      onToggleHistorySidebar: vi.fn(),
+      pendingStep: null,
+      queuedChatMessageCount: 0,
+      threadSummaries: [],
+    }
+    const { rerender } = render(
+      <AppProvider value={{ copy: APP_COPY['en-US'], locale: 'en-US' }}>
+        <ConversationPanel {...props} />
+      </AppProvider>,
+    )
+    fireEvent.change(screen.getByRole('textbox', { name: 'Chat message' }), {
+      target: { value: 'Draft for thread A' },
+    })
+    rerender(
+      <AppProvider value={{ copy: APP_COPY['en-US'], locale: 'en-US' }}>
+        <ConversationPanel {...props} activeThreadId="thread-b" />
+      </AppProvider>,
+    )
+    fireEvent.change(screen.getByRole('textbox', { name: 'Chat message' }), {
+      target: { value: 'Draft for thread B' },
+    })
+    rerender(
+      <AppProvider value={{ copy: APP_COPY['en-US'], locale: 'en-US' }}>
+        <ConversationPanel {...props} activeThreadId="thread-a" />
+      </AppProvider>,
+    )
+    expect(screen.getByRole('textbox', { name: 'Chat message' })).toHaveProperty('value', 'Draft for thread A')
+    rerender(
+      <AppProvider value={{ copy: APP_COPY['en-US'], locale: 'en-US' }}>
+        <ConversationPanel {...props} activeThreadId="thread-b" />
+      </AppProvider>,
+    )
+    expect(screen.getByRole('textbox', { name: 'Chat message' })).toHaveProperty('value', 'Draft for thread B')
+  })
+
+  it('saves history as a reusable local template and fills repeated fields only once', async () => {
+    // Keep module compilation outside the time budget for opening the dialog.
+    await import('./TaskTemplateDialog')
+    const onSubmitChatMessage = vi.fn()
+    renderConversationPanel({
+      conversation: [{ id: 'history-1', role: 'user', content: 'Search {{date}} from {{city}} and compare {{city}} results.' }],
+      onSubmitChatMessage,
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Save message as template: Search/ }))
+    expect(await screen.findByRole('dialog', { name: 'Templates' })).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Template name'), { target: { value: 'Daily search' } })
+    expect(screen.getByLabelText('Task template')).toHaveProperty(
+      'value',
+      'Search {{date}} from {{city}} and compare {{city}} results.',
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Save template' }))
+    expect(JSON.parse(localStorage.getItem('webdroid.taskTemplates.v1') ?? '[]')).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Use template Daily search' }))
+    expect(screen.getByRole('textbox', { name: 'date' })).toBeTruthy()
+    expect(screen.getByRole('textbox', { name: 'city' })).toBeTruthy()
+    fireEvent.change(screen.getByRole('textbox', { name: 'date' }), { target: { value: 'Friday' } })
+    fireEvent.change(screen.getByRole('textbox', { name: 'city' }), { target: { value: 'Osaka' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Use in draft' }))
+    expect(screen.getByRole('textbox', { name: 'Chat message' })).toHaveProperty(
+      'value',
+      'Search Friday from Osaka and compare Osaka results.',
+    )
+    expect(JSON.parse(localStorage.getItem('webdroid.taskTemplates.v1') ?? '[]')[0].prompt).toBe(
+      'Search {{date}} from {{city}} and compare {{city}} results.',
+    )
+    expect(screen.getByRole('button', { name: /^send$/i })).toHaveProperty('disabled', false)
+    expect(onSubmitChatMessage).not.toHaveBeenCalled()
+  })
+
+  it('cancels template filling without changing the existing draft and does not retain old field values', async () => {
+    saveTaskTemplate('Commute', 'Check {{date}} from {{from}} to {{to}}.', { id: 'commute', now: 10 })
+    renderConversationPanel()
+    const input = screen.getByRole('textbox', { name: 'Chat message' })
+    fireEvent.change(input, { target: { value: 'Keep this edited draft.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Templates' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Use template Commute' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'date' }), { target: { value: 'Monday' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(input).toHaveProperty('value', 'Keep this edited draft.')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Templates' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Use template Commute' }))
+    expect(screen.getByRole('textbox', { name: 'date' })).toHaveProperty('value', '')
   })
 
   it('shows run status and reveals a latest-message control when scrolled away from bottom', () => {
@@ -543,11 +998,41 @@ describe('ConversationPanel', () => {
     expect(screen.queryByLabelText(/max steps/i)).toBeNull()
   })
 
-  it('does not render task template controls', () => {
+  it('renders a task-template library entry next to the composer', async () => {
     renderConversationPanel()
 
-    expect(screen.queryByText('Task template')).toBeNull()
-    expect(screen.queryByLabelText(/task template/i)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Templates' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Templates' }))
+    expect(await screen.findByRole('dialog', { name: 'Templates' })).toBeTruthy()
+    expect(screen.getByText('No templates saved yet.')).toBeTruthy()
+  })
+
+  it('shows a read error instead of an empty library and preserves the template editor on failed save', async () => {
+    const key = 'webdroid.taskTemplates.v1'
+    localStorage.setItem(key, '{')
+    renderConversationPanel()
+    fireEvent.click(screen.getByRole('button', { name: 'Templates' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Templates' }))
+    expect(dialog.getByRole('alert').textContent).toContain('Could not read all templates')
+    expect(dialog.queryByText('No templates saved yet.')).toBeNull()
+    fireEvent.click(dialog.getByRole('button', { name: 'Save as template' }))
+    fireEvent.change(dialog.getByLabelText('Template name'), { target: { value: 'Train' } })
+    fireEvent.change(dialog.getByLabelText('Task template'), { target: { value: 'Check tomorrow' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Save template' }))
+    expect(dialog.getByLabelText('Task template')).toHaveProperty('value', 'Check tomorrow')
+    expect(localStorage.getItem(key)).toBe('{')
+  })
+
+  it('refreshes an open template library after a save or clear in another tab', async () => {
+    renderConversationPanel()
+    fireEvent.click(screen.getByRole('button', { name: 'Templates' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Templates' }))
+    saveTaskTemplate('Train', 'Check tomorrow')
+    fireEvent(window, new StorageEvent('storage', { key: 'webdroid.taskTemplates.v1' }))
+    expect(dialog.getByRole('button', { name: 'Use template Train' })).toBeTruthy()
+    localStorage.clear()
+    fireEvent(window, new StorageEvent('storage', { key: null }))
+    expect(dialog.getByText('No templates saved yet.')).toBeTruthy()
   })
 
   it('hides the pending action panel when there is no pending step', () => {

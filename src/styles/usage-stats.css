@@ -1,0 +1,10 @@
+.usage-stats { font-variant-numeric: tabular-nums; }
+.usage-stats .usage-metric { display: grid; gap: 4px; color: var(--text-muted); }
+.usage-metric strong { font-size: 22px; line-height: 1.4; color: var(--text); }
+.usage-trend { max-height: 224px; overflow-y: auto; }
+.usage-trend > div { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; font-size: 12px; min-height: 28px; }
+.usage-trend time { color: var(--text-muted); }
+.usage-trend span, .usage-trend i { height: 7px; border-radius: 5px; background: var(--surface-muted); }
+.usage-trend i { display: block; background: var(--accent); }
+.usage-stats summary { color: var(--accent); cursor: pointer; }
+.usage-stats details form { margin-top: 10px; }

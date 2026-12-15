@@ -57,6 +57,15 @@ describe('readSettingsFromStorageEvent', () => {
     expect(next?.safetyStrictness).toBe('strict')
   })
 
+  it('propagates an explicit key removal so another tab cannot undo it', () => {
+    const current = {
+      ...DEFAULT_SETTINGS,
+      modelConfig: { ...DEFAULT_SETTINGS.modelConfig, apiKey: 'sk-local' },
+    }
+    const next = readSettingsFromStorageEvent(event(KEY, DEFAULT_SETTINGS), current)
+    expect(next?.modelConfig.apiKey).toBe('')
+  })
+
   it('keeps the API key configured in this tab', () => {
     const current = {
       ...DEFAULT_SETTINGS,

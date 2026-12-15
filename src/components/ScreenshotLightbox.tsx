@@ -1,5 +1,5 @@
 import { Maximize2, Minus, Plus, RotateCcw, X } from 'lucide-react'
-import { useRef, useState, type ReactNode, type WheelEvent } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useBodyOverflow } from '../hooks/useBodyOverflow'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { useDisplayImageUrl } from '../hooks/useDisplayImageUrl'
@@ -57,6 +57,7 @@ export function ScreenshotLightbox({
   const [open, setOpen] = useState(false)
   const [zoom, setZoom] = useState(1)
   const panelRef = useRef<HTMLDivElement>(null)
+  const viewportRef = useRef<HTMLDivElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const zoomPercent = Math.round(zoom * 100)
   const displayUrl = useDisplayImageUrl(screenshot.dataUrl) ?? screenshot.dataUrl
@@ -81,11 +82,18 @@ export function ScreenshotLightbox({
     })
   }
 
-  function zoomScreenshot(event: WheelEvent) {
-    event.preventDefault()
-    const direction = event.deltaY < 0 ? 1 : -1
-    updateZoom(direction * 0.15)
-  }
+  useEffect(() => {
+    const viewport = viewportRef.current
+    if (!open || !viewport) return
+    function zoomScreenshot(event: WheelEvent) {
+      if (!event.deltaY) return
+      event.preventDefault()
+      updateZoom(event.deltaY < 0 ? 0.15 : -0.15)
+    }
+    // React delegates wheel events passively, so the page could also zoom.
+    viewport.addEventListener('wheel', zoomScreenshot, { passive: false })
+    return () => viewport.removeEventListener('wheel', zoomScreenshot)
+  }, [open])
 
   return (
     <>
@@ -160,12 +168,16 @@ export function ScreenshotLightbox({
                 </button>
               </div>
             </div>
-            <div className="screenshot-modal-viewport" onWheel={zoomScreenshot}>
+            <div className="screenshot-modal-viewport" ref={viewportRef}>
               <img
                 src={displayUrl}
                 alt={expandedAlt}
                 decoding="async"
-                style={{ height: `${zoomPercent}%` }}
+                style={{
+                  height: `${zoomPercent}%`,
+                  maxWidth: `${zoomPercent}%`,
+                  maxHeight: `calc(${zoomPercent}cqw * ${screenshot.screen.height / screenshot.screen.width})`,
+                }}
               />
             </div>
           </div>

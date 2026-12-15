@@ -175,7 +175,8 @@ describe('screen blackout commands', () => {
   it('normalizes screen setting values from ADB output', () => {
     expect(normalizeScreenSetting('120\n')).toBe('120')
     expect(normalizeScreenSetting('null')).toBeNull()
-    expect(normalizeScreenSetting('')).toBeNull()
+    expect(() => normalizeScreenSetting('')).toThrow()
+    expect(() => normalizeScreenSetting('Permission denied')).toThrow()
   })
 })
 
@@ -211,6 +212,22 @@ describe('ui automator screen tree utilities', () => {
     expect(tree).not.toHaveProperty('rawXml')
     expect(formatScreenTreeForPrompt(tree)).toContain('center=(540,140)')
     expect(formatScreenTreeForPrompt(tree)).toContain('text="Search"')
+  })
+
+  it('preserves the checked state separately from selected state', () => {
+    const parseSwitch = (value: string) => parseUiAutomatorDumpXml(`
+      <hierarchy><node text="Notifications" class="android.widget.Switch"
+        checkable="true" checked="${value}" bounds="[100,200][300,400]" /></hierarchy>
+    `)
+    const off = parseSwitch('false')
+    const on = parseSwitch('true')
+    const missing = parseUiAutomatorDumpXml('<hierarchy><node text="Notifications" /></hierarchy>')
+
+    expect(off.nodes[0]).toMatchObject({ checkable: true, checked: false })
+    expect(on.nodes[0]).toMatchObject({ checkable: true, checked: true })
+    expect(missing.nodes[0]).not.toHaveProperty('checked')
+    expect(formatScreenTreeForPrompt(off)).toContain('checked=false')
+    expect(formatScreenTreeForPrompt(on)).toContain('checked=true')
   })
 })
 

@@ -23,6 +23,21 @@ describe('normalizeBaseUrl', () => {
 })
 
 describe('createOpenAiClient', () => {
+  it('skips a delayed send after stopping while the proxy is initializing', async () => {
+    const controller = new AbortController()
+    const fetcher = vi.fn<typeof fetch>(async () => completionResponse('stale'))
+    const client = createOpenAiClient(fetcher, {
+      proxyUrl: '/api/openai/chat/completions',
+      proxyTokenProvider: async () => undefined,
+    })
+    const request = client.completeFinalResponse?.({
+      baseUrl: 'https://example.com', apiKey: 'test', model: 'test', task: 'Summarize', signal: controller.signal,
+    })
+    controller.abort()
+    await expect(request).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
   it('posts to /chat/completions with bearer auth', async () => {
     const fetcher = vi.fn<typeof fetch>(async () => completionResponse('{"action":"done"}'))
     const client = createOpenAiClient(fetcher)
@@ -354,6 +369,38 @@ describe('createOpenAiClient', () => {
 
     expect(text).toBe('{"action":"done"}')
     expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
+  it.each(['timeout', 'oversize', 'abort'])('bounds collection of optional retry receipts on %s', async mode => {
+    vi.useFakeTimers()
+    const cancel = vi.fn()
+    const stream = new ReadableStream({
+      start(controller) { if (mode === 'oversize') controller.enqueue(new Uint8Array(65537)) },
+      cancel,
+    })
+    const controller = new AbortController()
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(stream, { status: 429 }))
+      .mockResolvedValueOnce(completionResponse('ok'))
+    const onUsage = vi.fn()
+    const result = createOpenAiClient(fetcher, { retryDelaysMs: [0] }).completeAction({
+      baseUrl: 'https://api.example.com/v1', apiKey: 'test', model: 'agent', task: 'Check battery',
+      screen: { width: 100, height: 200 }, screenshotDataUrl: '', signal: controller.signal, onUsage,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    if (mode === 'abort') {
+      controller.abort()
+      await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+      expect(fetcher).toHaveBeenCalledTimes(1)
+    } else {
+      if (mode === 'timeout') await vi.advanceTimersByTimeAsync(200)
+      expect(fetcher).toHaveBeenCalledTimes(2)
+      await expect(result).resolves.toBe('ok')
+    }
+    expect(onUsage).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(stream.locked).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('does not retry non-retryable HTTP failures', async () => {

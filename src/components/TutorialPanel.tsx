@@ -1,11 +1,5 @@
-import {
-  BrainCircuit,
-  Cable,
-  Hand,
-  Send,
-  X,
-} from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { ChevronDown, Hand, MessageSquare, SlidersHorizontal, Usb, X } from 'lucide-react'
+import { useLayoutEffect, useRef } from 'react'
 import type { AppCopy } from '../lib/appCopy'
 import { useOverlayLayer } from '../hooks/useOverlayLayer'
 
@@ -14,16 +8,21 @@ type TutorialPanelProps = {
   onClose: () => void
 }
 
-const stepIcons = [Cable, BrainCircuit, Send, Hand] as const
+const stepIcons = [Usb, SlidersHorizontal, MessageSquare, Hand]
 
 export function TutorialPanel({ copy, onClose }: TutorialPanelProps) {
   const panelRef = useRef<HTMLElement | null>(null)
-  useOverlayLayer(true, onClose)
+  function closeTutorial() {
+    if (panelRef.current?.contains(document.activeElement)) {
+      document.querySelector<HTMLButtonElement>('[aria-controls="tutorial-panel"]')?.focus({ preventScroll: true })
+    }
+    onClose()
+  }
+  useOverlayLayer(true, closeTutorial)
 
-  // This panel is inline content, not a modal: it sits in normal flow with the
-  // toolbar still visible and usable above it. So it takes focus once (to announce
-  // the heading) but must NOT trap it — Tab has to keep reaching the rest of the page.
-  useEffect(() => {
+  // Scroll anchoring can otherwise leave the new inline panel above the viewport.
+  useLayoutEffect(() => {
+    document.documentElement.scrollTop = 0
     panelRef.current?.focus({ preventScroll: true })
   }, [])
 
@@ -46,7 +45,7 @@ export function TutorialPanel({ copy, onClose }: TutorialPanelProps) {
           className="icon-button"
           aria-label={copy.closeTutorial}
           title={copy.closeTutorial}
-          onClick={onClose}
+          onClick={closeTutorial}
         >
           <X size={16} />
         </button>
@@ -54,17 +53,17 @@ export function TutorialPanel({ copy, onClose }: TutorialPanelProps) {
 
       <ol className="tutorial-steps">
         {copy.tutorialSteps.map((step, index) => {
-          const StepIcon = stepIcons[index % stepIcons.length]
+          const Icon = stepIcons[index] ?? MessageSquare
           return (
             <li key={step.title}>
-              <span className="tutorial-step-number">{index + 1}</span>
-              <div className="tutorial-step-icon" aria-hidden="true">
-                <StepIcon size={18} />
-              </div>
-              <div>
-                <h3>{step.title}</h3>
-                <p>{step.body}</p>
-              </div>
+              <h3>
+                <Icon size={20} aria-hidden="true" />
+                {step.title}
+                <span className="tutorial-step-number" aria-hidden="true">
+                  {String(index + 1).padStart(2, '0')}
+                </span>
+              </h3>
+              <p>{step.body}</p>
             </li>
           )
         })}
@@ -82,11 +81,14 @@ export function TutorialPanel({ copy, onClose }: TutorialPanelProps) {
       <div className="tutorial-faq">
         <h3>{copy.tutorialFaqTitle}</h3>
         <div className="tutorial-faq-list">
-          {copy.tutorialFaqItems.map((item) => (
-            <article key={item.question}>
-              <h4>{item.question}</h4>
+          {copy.tutorialFaqItems.map((item, index) => (
+            <details key={item.question} open={index === 0}>
+              <summary>
+                {item.question}
+                <ChevronDown size={16} aria-hidden="true" />
+              </summary>
               <p>{item.answer}</p>
-            </article>
+            </details>
           ))}
         </div>
       </div>

@@ -4,7 +4,7 @@ import { AdbDaemonWebUsbDeviceManager } from '@yume-chan/adb-daemon-webusb'
 import { ReadableStream } from '@yume-chan/stream-extra'
 import type { AgentAction } from '../lib/actionTypes'
 import { delayWithAbort, isAbortError, throwIfAborted, withAbort } from '../lib/abortSignal'
-import { waitForSettle } from '../lib/screenSettle'
+import { captureLuminanceGrid, waitForSettle } from '../lib/screenSettle'
 import {
   ADB_KEYBOARD_REMOTE_APK_PATH,
   assertAdbKeyboardApk,
@@ -19,10 +19,10 @@ import {
 } from './deviceParsers'
 import {
   DEFAULT_DEVICE_OPERATION_TIMEOUT_MS,
-  DEFAULT_DEVICE_WRITE_TIMEOUT_MS,
   delay,
   retryDeviceOperation,
   withTimeout,
+  writeDeviceOnce,
 } from './deviceRetry'
 import { DEFAULT_DEVICE_TIMING } from './deviceTiming'
 import {
@@ -35,10 +35,12 @@ import {
   type DeviceState,
   type DeviceTimingConfig,
   type ExecuteActionOptions,
+  INPUT_METHOD_RESTORE_WARNING,
   type InstalledApp,
   toReportableDeviceCommand,
 } from './deviceTypes'
 import { buildInputCommandSequence, buildSetClipboardCommand } from './inputCommands'
+import { canCheckTextInput, prepareInputCheck } from './inputVerification'
 import { parseInstalledAppsFromPackageOutput } from './installedApps'
 import { assertSensitiveActionConfirmed } from './sensitiveActions'
 import { preprocessScreenshotForModel } from './screenshotPreprocess'
@@ -68,17 +70,17 @@ import {
   parseUiAutomatorDumpXml,
 } from './uiAutomator'
 
-const ADB_KEYBOARD_BROADCAST_ERROR = [
-  'ADB Keyboard or AutoGLM Keyboard was detected but did not accept the text or clear broadcast.',
-  'Re-enable the keyboard on the device, then try again.',
-].join(' ')
-
 const ADB_KEYBOARD_MISSING_ERROR = [
   'Clearing text, Chinese text, or complex text requires ADB Keyboard or AutoGLM Keyboard.',
   'Install and enable it on the device, then try again.',
 ].join(' ')
 
 const DEVICE_READ_RECOVER_AFTER_ATTEMPT = 2
+
+type ScreenRestore = Partial<ScreenBlackoutRestoreSettings> & {
+  pending?: Promise<string>
+  incomplete?: boolean
+}
 
 export class WebAdbDeviceBackend implements DeviceBackend {
   #adb: Adb | null = null
@@ -87,8 +89,7 @@ export class WebAdbDeviceBackend implements DeviceBackend {
   #timing: DeviceTimingConfig = DEFAULT_DEVICE_TIMING
   #installedApps: InstalledApp[] | null = null
   #stayAwakeRestoreValue: string | null = null
-  #stayAwakeEnabled = false
-  #screenBlackoutRestoreSettings: ScreenBlackoutRestoreSettings | null = null
+  #screenBlackoutRestoreSettings: ScreenRestore | null = null
   #clipboardText: string | null = null
   #onDeviceCommand: ((argv: readonly string[]) => void) | undefined
 
@@ -96,11 +97,15 @@ export class WebAdbDeviceBackend implements DeviceBackend {
     return this.#adb !== null
   }
 
+  get disconnected() {
+    return this.#adb?.disconnected
+  }
+
   get deviceInfo() {
     return this.#deviceInfo
   }
 
-  async connect(): Promise<DeviceInfo> {
+  async connect(excludedSerials?: ReadonlySet<string>): Promise<DeviceInfo> {
     if (this.#adb) {
       await this.disconnect()
     }
@@ -125,6 +130,13 @@ export class WebAdbDeviceBackend implements DeviceBackend {
       )
     }
 
+    // WebADB substitutes a shared vendor/product ID when USB exposes no serial.
+    // Keep that fallback for the transport only. It cannot identify a phone.
+    const serial = (device.raw ? device.raw.serialNumber ?? '' : device.serial).trim()
+    // A second USB open can claim or release the active phone's interface.
+    if (excludedSerials?.has(serial)) {
+      throw new DeviceBackendError('This device is already connected.', 'io', 'device-already-connected')
+    }
     const connection = await device.connect()
     let transport: AdbDaemonTransport
     try {
@@ -146,36 +158,80 @@ export class WebAdbDeviceBackend implements DeviceBackend {
           )
     }
 
-    this.#adb = new Adb(transport)
+    const adb = new Adb(transport)
+    this.#adb = adb
+    // The transport can fail during initialization, before connect resolves
+    // and the controller is able to observe the disconnect event.
+    void this.#adb.disconnected.catch(() => undefined)
     this.#deviceInfo = {
-      serial: device.serial,
-      name: device.name || transport.banner.model || 'Android device',
+      serial,
+      name: device.name || transport.banner?.model || 'Android device',
+      hardware: {
+        vendor: device.raw?.vendorId, model: transport.banner?.model,
+        product: transport.banner?.product, device: transport.banner?.device,
+      },
     }
 
-    await this.#enableStayAwakeDuringConnection().catch(() => undefined)
+    await this.#enableStayAwakeDuringConnection(adb).catch(() => undefined)
+    this.#assertCurrentDevice(adb)
 
     return this.#deviceInfo
   }
 
   async disconnect() {
     const adb = this.#adb
-    if (adb) {
-      await this.#restoreScreenBlackout(adb).catch(() => undefined)
-      await this.#restoreStayAwakeAfterConnection(adb).catch(() => undefined)
-    }
-    await adb?.close()
+    if (!adb) return
+    // Stop accepting commands immediately. A lost USB transport can reject
+    // close(), but it must never remain the current handle after that.
     this.#adb = null
     this.#deviceInfo = null
     this.#installedApps = null
     this.#clipboardText = null
+    // Detach restore data before any await. A new connection can acquire
+    // its own settings while this transport is still being cleaned up.
+    const screen = this.#screenBlackoutRestoreSettings
+    const stayAwake = this.#stayAwakeRestoreValue
+    this.#screenBlackoutRestoreSettings = null
+    this.#stayAwakeRestoreValue = null
+    if (screen) await this.#restoreScreenBlackout(adb, screen).catch(() => undefined)
+    if (stayAwake !== null) {
+      await writeDeviceOnce(
+        () => adb.subprocess.noneProtocol.spawnWaitText(buildRestoreStayAwakeSettingCommand(stayAwake)),
+        'Stay-awake setting restore',
+      ).catch(() => undefined)
+    }
+    await adb.close()
+  }
+
+  // Bind the entire read, including retries and recovery, to the original
+  // transport. A delayed read must never run against a reconnected phone.
+  async #readDevice<T>(
+    label: string,
+    read: (adb: Adb) => Promise<T>,
+    options: { maxAttempts?: number; recoverAfterAttempt?: number } = {},
+  ) {
+    const adb = this.#requireAdb()
+    const assertCurrent = () => {
+      if (adb !== this.#adb) {
+        throw new DeviceBackendError('Device disconnected.', 'io', 'device-not-connected')
+      }
+    }
+    const result = await retryDeviceOperation(async () => {
+      assertCurrent()
+      return read(adb)
+    }, {
+      label,
+      recoverAfterAttempt: DEVICE_READ_RECOVER_AFTER_ATTEMPT,
+      ...options,
+      recover: () => this.#recoverDeviceRead(adb),
+      shouldRetry: () => adb === this.#adb,
+    })
+    assertCurrent()
+    return result
   }
 
   async screenshot(options?: DeviceScreenshotOptions): Promise<DeviceScreenshot> {
-    return retryDeviceOperation(() => this.#readScreenshot(options), {
-      label: 'screenshot',
-      recoverAfterAttempt: DEVICE_READ_RECOVER_AFTER_ATTEMPT,
-      recover: () => this.#recoverDeviceRead(),
-    })
+    return this.#readDevice('screenshot', (adb) => this.#readScreenshot(adb, options))
   }
 
   async getCurrentApp(): Promise<string> {
@@ -183,48 +239,31 @@ export class WebAdbDeviceBackend implements DeviceBackend {
   }
 
   async getDeviceState(): Promise<DeviceState> {
-    return retryDeviceOperation(() => this.#readDeviceState(), {
-      label: 'device state',
-      recoverAfterAttempt: DEVICE_READ_RECOVER_AFTER_ATTEMPT,
-      recover: () => this.#recoverDeviceRead(),
-    })
+    return this.#readDevice('device state', (adb) => this.#readDeviceState(adb))
   }
 
   async getScreenTree() {
-    return retryDeviceOperation(() => this.#readScreenTree(), {
-      label: 'screen tree',
+    return this.#readDevice('screen tree', (adb) => this.#readScreenTree(adb), {
       maxAttempts: 2,
       recoverAfterAttempt: 1,
-      recover: () => this.#recoverDeviceRead(),
     })
   }
 
   async getInputMethods(): Promise<string> {
-    return retryDeviceOperation(
-      () => this.#requireAdb().subprocess.noneProtocol.spawnWaitText(['ime', 'list', '-s']),
-      {
-        label: 'input methods',
-        recoverAfterAttempt: DEVICE_READ_RECOVER_AFTER_ATTEMPT,
-        recover: () => this.#recoverDeviceRead(),
-      },
+    return this.#readDevice('input methods', (adb) =>
+      adb.subprocess.noneProtocol.spawnWaitText(['ime', 'list', '-s']),
     )
   }
 
   async getInstalledApps(): Promise<InstalledApp[]> {
-    if (this.#installedApps) {
-      return this.#installedApps
-    }
-
-    this.#installedApps = await retryDeviceOperation(() => this.#readInstalledApps(), {
-      label: 'installed apps',
-      recoverAfterAttempt: DEVICE_READ_RECOVER_AFTER_ATTEMPT,
-      recover: () => this.#recoverDeviceRead(),
-    })
-    return this.#installedApps
+    if (this.#installedApps) return this.#installedApps
+    const adb = this.#requireAdb()
+    const apps = await this.#readDevice('installed apps', (adb) => this.#readInstalledApps(adb))
+    if (adb === this.#adb) this.#installedApps = apps
+    return apps
   }
 
-  async #readScreenshot(options?: DeviceScreenshotOptions): Promise<DeviceScreenshot> {
-    const adb = this.#requireAdb()
+  async #readScreenshot(adb: Adb, options?: DeviceScreenshotOptions): Promise<DeviceScreenshot> {
     const bytes = await adb.subprocess.noneProtocol.spawnWait(['screencap', '-p'])
     const screen = parsePngSize(bytes)
     let modelScreenshot:
@@ -253,8 +292,7 @@ export class WebAdbDeviceBackend implements DeviceBackend {
     }
   }
 
-  async #readDeviceState(): Promise<DeviceState> {
-    const adb = this.#requireAdb()
+  async #readDeviceState(adb: Adb): Promise<DeviceState> {
     const [windowOutput, keyboard] = await Promise.all([
       adb.subprocess.noneProtocol.spawnWaitText(['dumpsys', 'window']),
       this.#getCurrentInputMethod().catch(() => undefined),
@@ -265,20 +303,23 @@ export class WebAdbDeviceBackend implements DeviceBackend {
     }
   }
 
-  async #readScreenTree() {
-    const adb = this.#requireAdb()
-    await adb.subprocess.noneProtocol.spawnWaitText(buildDumpScreenTreeCommand())
+  async #readScreenTree(adb: Adb) {
+    // A timed-out dump can complete after another read or reconnect. Never
+    // read or delete another attempt's snapshot when input is being checked.
+    const path = `/sdcard/webdroid-window-${crypto.randomUUID()}.xml`
     try {
-      const xml = await adb.subprocess.noneProtocol.spawnWaitText(buildReadScreenTreeCommand())
+      await adb.subprocess.noneProtocol.spawnWaitText(buildDumpScreenTreeCommand(path))
+      this.#assertCurrentDevice(adb)
+      const xml = await adb.subprocess.noneProtocol.spawnWaitText(buildReadScreenTreeCommand(path))
       return parseUiAutomatorDumpXml(xml)
     } finally {
-      await adb.subprocess.noneProtocol.spawnWaitText(buildRemoveScreenTreeCommand()).catch(() => undefined)
+      await adb.subprocess.noneProtocol.spawnWaitText(buildRemoveScreenTreeCommand(path)).catch(() => undefined)
     }
   }
 
-  async #recoverDeviceRead() {
-    const adb = this.#requireAdb()
+  async #recoverDeviceRead(adb: Adb) {
     await delay(150)
+    if (adb !== this.#adb) return
     await withTimeout(
       () => adb.subprocess.noneProtocol.spawnWaitText(['echo', 'webdroid-device-read-recovery']),
       DEFAULT_DEVICE_OPERATION_TIMEOUT_MS,
@@ -286,42 +327,18 @@ export class WebAdbDeviceBackend implements DeviceBackend {
     )
   }
 
-  async #enableStayAwakeDuringConnection() {
-    const adb = this.#requireAdb()
-    const originalValue = await adb.subprocess.noneProtocol
-      .spawnWaitText(buildReadStayAwakeSettingCommand())
-      .then(normalizeStayAwakeSetting)
-      .catch(() => null)
-    if (!originalValue) {
-      // We could not read the user's setting, so we must not change it: there
-      // would be no way to restore it on disconnect.
-      return
-    }
-    await adb.subprocess.noneProtocol.spawnWaitText(buildEnableStayAwakeCommand())
+  async #enableStayAwakeDuringConnection(adb: Adb) {
+    const originalValue = normalizeStayAwakeSetting(await withTimeout(
+      () => adb.subprocess.noneProtocol.spawnWaitText(buildReadStayAwakeSettingCommand()),
+      DEFAULT_DEVICE_OPERATION_TIMEOUT_MS,
+      'Stay-awake setting read',
+    ))
+    if (originalValue === null || this.#adb !== adb) return
+    // The device may apply the new setting even if its receipt is lost.
     this.#stayAwakeRestoreValue = originalValue
-    this.#stayAwakeEnabled = true
-    await adb.subprocess.noneProtocol.spawnWait(buildWakeDeviceCommand()).catch(() => undefined)
-  }
-
-  async #restoreStayAwakeAfterConnection(adb: Adb) {
-    if (!this.#stayAwakeEnabled) {
-      return
-    }
-
-    try {
-      if (!this.#stayAwakeRestoreValue) {
-        // Unknown original value: leave the device as it is rather than
-        // force-disabling a setting the user may have enabled themselves.
-        return
-      }
-
-      await adb.subprocess.noneProtocol.spawnWaitText(
-        buildRestoreStayAwakeSettingCommand(this.#stayAwakeRestoreValue),
-      )
-    } finally {
-      this.#stayAwakeRestoreValue = null
-      this.#stayAwakeEnabled = false
-    }
+    await writeDeviceOnce(() => adb.subprocess.noneProtocol.spawnWaitText(buildEnableStayAwakeCommand()), 'Stay-awake setting change')
+    if (this.#adb !== adb) return
+    await writeDeviceOnce(() => adb.subprocess.noneProtocol.spawnWait(buildWakeDeviceCommand()), 'Wake device').catch(() => undefined)
   }
 
   async execute(action: AgentAction, options?: ExecuteActionOptions): Promise<string> {
@@ -365,15 +382,19 @@ export class WebAdbDeviceBackend implements DeviceBackend {
       throw new DeviceBackendError(`Unsupported call_api action: ${action.instruction}`)
     }
 
+    // Capture before confirmation, package lookup, or any asynchronous
+    // input operation. The same serial can belong to a fresh connection.
+    const adb = this.#adb
     if (action.action === 'set_clipboard') {
       this.#clipboardText = action.text
       const syncResult = await this.#setDeviceClipboard(action.text, signal).catch((caught) => {
-        if (isAbortError(caught)) {
+        if (isAbortError(caught) || (caught instanceof DeviceBackendError && caught.writeOutcome === 'unknown')) {
           throw caught
         }
         return caught instanceof Error ? caught.message : String(caught)
       })
       return await this.#withActionSettle(
+        adb,
         [
           `Stored ${action.text.length} clipboard characters in WebDroid.`,
           syncResult ? `Device clipboard sync: ${syncResult}` : null,
@@ -385,30 +406,31 @@ export class WebAdbDeviceBackend implements DeviceBackend {
     }
 
     if (action.action === 'paste' && this.#clipboardText) {
-      const executed = await this.#pasteWebDroidClipboardText(this.#clipboardText, signal)
+      const executed = await this.#inputText(this.#clipboardText, { signal, sensitive: options?.sensitiveInput })
       return await this.#withActionSettle(
+        adb,
         [executed, 'Pasted WebDroid clipboard text.'].join('\n'),
         signal,
       )
     }
 
-    if (
-      action.action === 'input_text' &&
-      (action.clear || this.#preferAdbKeyboard || !isAndroidInputTextSafe(action.text))
-    ) {
-      const executed = await this.#inputTextWithAdbKeyboard(action.text, {
+    if (action.action === 'input_text') {
+      const executed = await this.#inputText(action.text, {
         clear: action.clear,
+        sensitive: options?.sensitiveInput,
         signal,
       })
-      return await this.#withActionSettle(executed, signal)
+      return await this.#withActionSettle(adb, executed, signal)
     }
 
     await assertSensitiveActionConfirmed(action, options)
     throwIfAborted(signal)
+    this.#assertCurrentDevice(adb)
 
     const installedApps =
       action.action === 'launch' ? await this.getInstalledApps().catch(() => []) : undefined
     throwIfAborted(signal)
+    this.#assertCurrentDevice(adb)
     const sequence = buildInputCommandSequence(action, this.#timing, installedApps)
     if (sequence.length === 0) {
       return 'No device command required.'
@@ -418,30 +440,39 @@ export class WebAdbDeviceBackend implements DeviceBackend {
     for (const step of sequence) {
       await this.#executeCommandStep(step, signal)
       executed.push(isWaitStep(step) ? `wait ${step.waitMs}ms` : step.join(' '))
+      this.#assertCurrentDevice(adb, true)
     }
 
-    return await this.#withActionSettle(executed.join('\n'), signal)
+    return await this.#withActionSettle(adb, executed.join('\n'), signal)
   }
 
   async enableAdbKeyboard(): Promise<string> {
     const adb = this.#requireAdb()
     const keyboardIme = await this.#detectAdbKeyboardIme()
-    const enable = await adb.subprocess.noneProtocol.spawnWaitText(['ime', 'enable', keyboardIme])
-    const set = await adb.subprocess.noneProtocol.spawnWaitText(['ime', 'set', keyboardIme])
-    this.#preferAdbKeyboard = true
+    this.#assertCurrentDevice(adb)
+    const enable = await writeDeviceOnce(
+      () => adb.subprocess.noneProtocol.spawnWaitText(['ime', 'enable', keyboardIme]), 'Keyboard enable',
+    )
+    this.#assertCurrentDevice(adb, true)
+    const set = await writeDeviceOnce(
+      () => adb.subprocess.noneProtocol.spawnWaitText(['ime', 'set', keyboardIme]), 'Keyboard selection',
+    )
+    this.#assertCurrentDevice(adb, true)
     return [enable.trim(), set.trim()].filter(Boolean).join('\n') || `Enabled ${keyboardIme}`
   }
 
   async installAdbKeyboard(apkBytes: Uint8Array): Promise<string> {
+    const adb = this.#requireAdb()
     try {
       await assertAdbKeyboardApk(apkBytes)
     } catch (caught) {
       throw new DeviceBackendError(caught instanceof Error ? caught.message : String(caught))
     }
 
-    const adb = this.#requireAdb()
+    this.#assertCurrentDevice(adb)
     const sync = await adb.sync()
     try {
+      this.#assertCurrentDevice(adb)
       await sync.write({
         filename: ADB_KEYBOARD_REMOTE_APK_PATH,
         file: bytesToReadableStream(apkBytes),
@@ -452,12 +483,14 @@ export class WebAdbDeviceBackend implements DeviceBackend {
     }
 
     try {
+      this.#assertCurrentDevice(adb)
       const installOutput = await adb.subprocess.noneProtocol.spawnWaitText([
         'pm',
         'install',
         '-r',
         ADB_KEYBOARD_REMOTE_APK_PATH,
       ])
+      this.#assertCurrentDevice(adb, true)
       this.#installedApps = null
       return [
         `Pushed ${apkBytes.byteLength} bytes to ${ADB_KEYBOARD_REMOTE_APK_PATH}.`,
@@ -471,37 +504,50 @@ export class WebAdbDeviceBackend implements DeviceBackend {
   async startScreenBlackout(): Promise<string> {
     const adb = this.#requireAdb()
     if (this.#screenBlackoutRestoreSettings) {
+      if (this.#screenBlackoutRestoreSettings.incomplete || this.#screenBlackoutRestoreSettings.pending) {
+        throw new DeviceBackendError('Restore the previous screen settings before dimming again.')
+      }
       return 'Screen blackout is already active.'
     }
 
     const [brightness, brightnessMode] = await Promise.all([
-      adb.subprocess.noneProtocol
-        .spawnWaitText(buildReadScreenBrightnessCommand())
-        .then(normalizeScreenSetting)
-        .catch(() => null),
-      adb.subprocess.noneProtocol
-        .spawnWaitText(buildReadScreenBrightnessModeCommand())
-        .then(normalizeScreenSetting)
-        .catch(() => null),
+      this.#readDevice('screen brightness', (current) =>
+        current.subprocess.noneProtocol.spawnWaitText(buildReadScreenBrightnessCommand()),
+      ).then(normalizeScreenSetting),
+      this.#readDevice('screen brightness mode', (current) =>
+        current.subprocess.noneProtocol.spawnWaitText(buildReadScreenBrightnessModeCommand()),
+      ).then(normalizeScreenSetting),
     ])
 
-    this.#screenBlackoutRestoreSettings = { brightness, brightnessMode }
+    // A failed read cannot be treated as an absent setting. The latter alone
+    // is safe to restore using a settings delete.
+    this.#assertCurrentDevice(adb)
+    const restore: ScreenRestore = { brightnessMode }
+    this.#screenBlackoutRestoreSettings = restore
     try {
-      await adb.subprocess.noneProtocol.spawnWaitText(
+      await writeDeviceOnce(() => adb.subprocess.noneProtocol.spawnWaitText(
         buildSetScreenBrightnessModeCommand(SCREEN_BRIGHTNESS_MODE_MANUAL_VALUE),
-      )
-      await adb.subprocess.noneProtocol.spawnWaitText(
+      ), 'Screen brightness mode change')
+      this.#assertCurrentDevice(adb, true)
+      restore.brightness = brightness
+      await writeDeviceOnce(() => adb.subprocess.noneProtocol.spawnWaitText(
         buildSetScreenBrightnessCommand(SCREEN_BRIGHTNESS_BLACKOUT_VALUE),
-      )
+      ), 'Screen brightness change')
+      this.#assertCurrentDevice(adb, true)
       return 'Screen brightness set to 0 for automatic control.'
     } catch (caught) {
-      await this.#restoreScreenBlackout(adb).catch(() => undefined)
+      if (this.#screenBlackoutRestoreSettings === restore) {
+        await this.#restoreScreenBlackout(adb, restore).catch(() => undefined)
+      }
       throw caught
     }
   }
 
   async stopScreenBlackout(): Promise<string> {
-    return await this.#restoreScreenBlackout(this.#requireAdb())
+    const adb = this.#requireAdb()
+    const screen = this.#screenBlackoutRestoreSettings
+    if (!screen) return 'Screen blackout is not active.'
+    return this.#restoreScreenBlackout(adb, screen)
   }
 
   setPreferAdbKeyboard(value: boolean) {
@@ -512,8 +558,7 @@ export class WebAdbDeviceBackend implements DeviceBackend {
     this.#timing = value
   }
 
-  async #readInstalledApps(): Promise<InstalledApp[]> {
-    const adb = this.#requireAdb()
+  async #readInstalledApps(adb: Adb): Promise<InstalledApp[]> {
     const output = await adb.subprocess.noneProtocol.spawnWaitText([
       'cmd',
       'package',
@@ -526,7 +571,7 @@ export class WebAdbDeviceBackend implements DeviceBackend {
     return parseInstalledAppsFromPackageOutput(output)
   }
 
-  async #executeCommandStep(step: DeviceCommandStep, signal?: AbortSignal) {
+  async #executeCommandStep(step: DeviceCommandStep, signal?: AbortSignal, sensitive = false) {
     throwIfAborted(signal)
     const reported = toReportableDeviceCommand(step)
     if (!reported) {
@@ -534,165 +579,229 @@ export class WebAdbDeviceBackend implements DeviceBackend {
       return
     }
 
-    // Reported before the adb handle is required, so the "waits are not
-    // commands" rule stays observable without a device. The reported argv is
-    // the argv that spawns.
-    this.#onDeviceCommand?.(reported)
+    // Record attempted dispatch even without a handle. Text arguments are
+    // redacted and this callback never counts as a delivery receipt.
+    const current = this.#adb
+    if (!sensitive) this.#onDeviceCommand?.(redactDeviceCommand(reported))
+    this.#assertCurrentDevice(current)
     const adb = this.#requireAdb()
-    await withAbort(
-      withTimeout(
-        () => adb.subprocess.noneProtocol.spawnWait(reported),
-        DEFAULT_DEVICE_WRITE_TIMEOUT_MS,
-        'device command',
-      ),
-      signal,
-    )
+    await writeDeviceOnce(() => adb.subprocess.noneProtocol.spawnWait(reported), 'Device command', signal)
   }
 
-  async #restoreScreenBlackout(adb: Adb) {
-    const restoreSettings = this.#screenBlackoutRestoreSettings
-    if (!restoreSettings) {
-      return 'Screen blackout is not active.'
-    }
-
+  async #restoreScreenBlackout(adb: Adb, restore: ScreenRestore) {
+    // stop and disconnect can overlap. Share the in-flight work, and retain
+    // only failed fields for a later restore on this same connection.
+    if (restore.pending) return restore.pending
+    restore.pending = this.#restoreScreenSettings(adb, restore)
     try {
-      if (restoreSettings.brightness) {
-        await adb.subprocess.noneProtocol.spawnWaitText(
-          buildSetScreenBrightnessCommand(restoreSettings.brightness),
-        )
-      } else {
-        await adb.subprocess.noneProtocol.spawnWaitText(buildDeleteScreenBrightnessCommand())
-      }
-
-      if (restoreSettings.brightnessMode) {
-        await adb.subprocess.noneProtocol.spawnWaitText(
-          buildSetScreenBrightnessModeCommand(restoreSettings.brightnessMode),
-        )
-      } else {
-        await adb.subprocess.noneProtocol.spawnWaitText(buildDeleteScreenBrightnessModeCommand())
-      }
-
-      return 'Screen brightness restored.'
+      const message = await restore.pending
+      if (this.#screenBlackoutRestoreSettings === restore) this.#screenBlackoutRestoreSettings = null
+      return message
+    } catch (error) {
+      restore.incomplete = true
+      throw error
     } finally {
-      this.#screenBlackoutRestoreSettings = null
+      delete restore.pending
     }
+  }
+
+  async #restoreScreenSettings(adb: Adb, restore: ScreenRestore) {
+    const { brightness, brightnessMode } = restore
+    let failure: unknown
+    if (brightness !== undefined) {
+      const command = brightness === null ? buildDeleteScreenBrightnessCommand() : buildSetScreenBrightnessCommand(brightness)
+      try {
+        await writeDeviceOnce(() => adb.subprocess.noneProtocol.spawnWaitText(command), 'Screen brightness restore')
+        delete restore.brightness
+      } catch (error) {
+        failure = error
+      }
+    }
+    // Let Android resume auto-brightness even if the level restore failed.
+    if (brightnessMode !== undefined) {
+      const command = brightnessMode === null ? buildDeleteScreenBrightnessModeCommand() : buildSetScreenBrightnessModeCommand(brightnessMode)
+      try {
+        await writeDeviceOnce(() => adb.subprocess.noneProtocol.spawnWaitText(command), 'Screen brightness mode restore')
+        delete restore.brightnessMode
+      } catch (error) {
+        failure ??= error
+      }
+    }
+    if (failure) throw failure
+    return 'Screen brightness restored.'
   }
 
   /**
    * Waits for the screen to stop changing instead of always sleeping for the
    * configured delay: a static list settles in one poll, a slow page keeps the
-   * budget. The screenshot itself is the signal, so this needs no extra tree
-   * dump. When capture fails the old fixed delay is still paid.
+   * budget. A small luminance grid comes directly from the PNG capture, without
+   * building a model screenshot or retaining a second full image. When capture
+   * fails the old fixed delay is still paid.
    */
-  async #withActionSettle(result: string, signal?: AbortSignal) {
+  async #withActionSettle(adb: Adb | null, result: string, signal?: AbortSignal) {
+    this.#assertCurrentDevice(adb, true)
     const floor = this.#timing.actionSettleMs
     if (floor <= 0) {
       return result
     }
 
     const outcome = await waitForSettle({
-      capture: async () => {
-        try {
-          const shot = await this.screenshot()
-          return shot.modelDataUrl ?? shot.dataUrl
-        } catch {
-          return null
-        }
+      capture: async (lifetime) => {
+        if (!adb || adb !== this.#adb) return null
+        const bytes = await adb.subprocess.noneProtocol.spawnWait(['screencap', '-p'])
+        if (lifetime.aborted || adb !== this.#adb) return null
+        return captureLuminanceGrid(bytes)
       },
       minDelayMs: floor,
       maxWaitMs: floor * 3,
-      sleep: (ms) => delayWithAbort(ms, signal),
+      signal,
     })
+    this.#assertCurrentDevice(adb, true)
     const note = outcome.settled
       ? `wait ${outcome.waitedMs}ms (screen settled)`
       : `wait ${outcome.waitedMs}ms`
     return [result, note].filter(Boolean).join('\n')
   }
 
-  async #inputTextWithAdbKeyboard(
+  async #inputText(
     text: string,
-    options: { clear?: boolean; signal?: AbortSignal } = {},
+    options: { clear?: boolean; sensitive?: boolean; signal?: AbortSignal } = {},
   ) {
-    const signal = options.signal
+    const { signal, clear = false, sensitive = false } = options
     const adb = this.#requireAdb()
-    const keyboardIme = await this.#detectAdbKeyboardIme()
-    const originalIme = await this.#getCurrentInputMethod()
-    const executed: string[] = []
-
-    try {
-      await adb.subprocess.noneProtocol.spawnWaitText(['ime', 'enable', keyboardIme])
-      executed.push(`ime enable ${keyboardIme}`)
-      await adb.subprocess.noneProtocol.spawnWaitText(['ime', 'set', keyboardIme])
-      executed.push(`ime set ${keyboardIme}`)
-      await this.#sendAdbKeyboardText('')
-      executed.push('am broadcast -a ADB_INPUT_B64 --es msg <empty>')
-      await delayWithAbort(this.#timing.keyboardStepMs, signal)
-
-      if (options.clear) {
-        await withAbort(
-          adb.subprocess.noneProtocol.spawnWait(['am', 'broadcast', '-a', 'ADB_CLEAR_TEXT']),
-          signal,
-        )
-        executed.push('am broadcast -a ADB_CLEAR_TEXT')
-        await delayWithAbort(this.#timing.keyboardStepMs, signal)
-      }
-
-      const command = await this.#sendAdbKeyboardText(text)
-      executed.push(command.join(' '))
-      await delayWithAbort(this.#timing.keyboardStepMs, signal)
-    } catch (caught) {
-      if (isAbortError(caught)) {
-        throw caught
-      }
-      throw new DeviceBackendError(ADB_KEYBOARD_BROADCAST_ERROR)
-    } finally {
-      if (originalIme && originalIme !== keyboardIme) {
-        await adb.subprocess.noneProtocol.spawnWaitText(['ime', 'set', originalIme])
-        await delay(this.#timing.keyboardStepMs)
-      }
+    const verify = canCheckTextInput(text, sensitive)
+      ? await withAbort(this.getScreenTree().then((tree) => prepareInputCheck(tree, text, clear), () => null), signal)
+      : null
+    throwIfAborted(signal)
+    this.#assertCurrentDevice(adb)
+    let delivery: TextDelivery
+    if (clear || this.#preferAdbKeyboard || !isAndroidInputTextSafe(text)) {
+      delivery = await this.#inputTextWithAdbKeyboard(adb, text, { clear, signal, sensitive })
+    } else {
+      const [step] = buildInputCommandSequence({ action: 'input_text', text }, this.#timing)
+      delivery = await dispatchText(() => this.#executeCommandStep(step, signal, sensitive))
     }
 
-    this.#preferAdbKeyboard = true
-    return executed.join('\n')
+    throwIfAborted(signal)
+    const { missingReceipt, restoreFailed } = delivery
+    const warning = restoreFailed ? ` ${INPUT_METHOD_RESTORE_WARNING}` : ''
+    if (sensitive && !missingReceipt) return `Input command accepted.${warning}`
+
+    // Never replay an uncertain write. The same unique field must have changed
+    // by exactly the expected amount, on the same transport, to confirm it.
+    if (verify && adb === this.#adb) {
+      const after = await withAbort(this.getScreenTree().catch(() => null), signal)
+      throwIfAborted(signal)
+      if (after && adb === this.#adb && verify(after)) {
+        const receipt = missingReceipt ? 'The input acknowledgement was lost. ' : ''
+        return `${receipt}Text was entered and verified in the same focused field.${warning}`
+      }
+    }
+    const status = missingReceipt ? 'The input acknowledgement was lost.' : 'The input command was accepted.'
+    throw new DeviceBackendError(
+      `${status} The focused field could not be verified. Check the device before trying again.${warning}`,
+      missingReceipt?.kind ?? 'io', undefined, 'unknown',
+    )
+  }
+
+  #assertCurrentDevice(adb: Adb | null, dispatched = false) {
+    if (adb !== this.#adb) {
+      throw new DeviceBackendError(
+        dispatched ? 'Connection changed during the action. Check the original device before repeating it.'
+          : 'Connection changed before dispatch. No command was sent.',
+        'io', 'device-not-connected', dispatched ? 'unknown' : 'not_sent',
+      )
+    }
+  }
+
+  async #inputTextWithAdbKeyboard(
+    adb: Adb,
+    text: string,
+    options: { clear: boolean; sensitive: boolean; signal?: AbortSignal },
+  ): Promise<TextDelivery> {
+    const { signal, sensitive } = options
+    let keyboardIme: string
+    let originalIme: string
+    try {
+      keyboardIme = await withAbort(this.#detectAdbKeyboardIme(), signal)
+      this.#assertCurrentDevice(adb)
+      originalIme = await withAbort(this.#getCurrentInputMethod(), signal)
+      this.#assertCurrentDevice(adb)
+    } catch (caught) {
+      if (isAbortError(caught) || (caught instanceof DeviceBackendError && caught.writeOutcome)) throw caught
+      const error = caught instanceof DeviceBackendError ? caught : undefined
+      throw new DeviceBackendError(
+        'Could not check the Android input method. No text was sent.',
+        error?.kind, error?.code, 'not_sent',
+      )
+    }
+    let selectionAttempted = false
+    let inputError: unknown
+    let delivery: TextDelivery = {}
+    try {
+      await this.#executeAuxiliaryCommand(['ime', 'enable', keyboardIme], signal, sensitive)
+      this.#assertCurrentDevice(adb, true)
+      selectionAttempted = true
+      await this.#executeAuxiliaryCommand(['ime', 'set', keyboardIme], signal, sensitive)
+      await delayWithAbort(this.#timing.keyboardStepMs, signal)
+      if (options.clear) {
+        this.#assertCurrentDevice(adb, true)
+        await this.#executeCommandStep(['am', 'broadcast', '-a', 'ADB_CLEAR_TEXT'], signal, sensitive)
+        await delayWithAbort(this.#timing.keyboardStepMs, signal)
+      }
+      this.#assertCurrentDevice(adb, true)
+      delivery = await dispatchText(() => this.#sendAdbKeyboardText(text, signal, sensitive))
+      await delayWithAbort(this.#timing.keyboardStepMs, signal)
+    } catch (caught) {
+      inputError = caught
+    } finally {
+      // Restore even after cancellation, on the original device only. Cleanup
+      // can fail independently of delivery and must never trigger a paste.
+      if (selectionAttempted && originalIme !== keyboardIme) {
+        if (!originalIme || originalIme === 'null' || adb !== this.#adb) {
+          delivery.restoreFailed = true
+        } else {
+          try {
+            await this.#executeAuxiliaryCommand(['ime', 'set', originalIme], undefined, sensitive)
+          } catch {
+            delivery.restoreFailed = true
+          }
+        }
+      }
+    }
+    if (inputError) {
+      if (delivery.restoreFailed && inputError instanceof DeviceBackendError) {
+        throw new DeviceBackendError(
+          `${inputError.message} ${INPUT_METHOD_RESTORE_WARNING}`,
+          inputError.kind, inputError.code, inputError.writeOutcome,
+        )
+      }
+      throw inputError
+    }
+    return delivery
+  }
+
+  async #executeAuxiliaryCommand(
+    argv: readonly string[], signal?: AbortSignal, sensitive = false,
+  ) {
+    const adb = this.#requireAdb()
+    if (!sensitive) this.#onDeviceCommand?.(redactDeviceCommand(argv))
+    await writeDeviceOnce(
+      () => adb.subprocess.noneProtocol.spawnWaitText([...argv]),
+      'Android input method command', signal,
+    )
   }
 
   async #setDeviceClipboard(text: string, signal?: AbortSignal) {
     const adb = this.#requireAdb()
-    await withAbort(
-      adb.subprocess.noneProtocol.spawnWaitText([...buildSetClipboardCommand(text)]),
-      signal,
+    await writeDeviceOnce(
+      () => adb.subprocess.noneProtocol.spawnWaitText([...buildSetClipboardCommand(text)]),
+      'Device clipboard write', signal,
     )
     return 'cmd clipboard set completed.'
   }
 
-  async #pasteWebDroidClipboardText(text: string, signal?: AbortSignal) {
-    if (this.#preferAdbKeyboard || !isAndroidInputTextSafe(text)) {
-      try {
-        return await this.#inputTextWithAdbKeyboard(text, { signal })
-      } catch (caught) {
-        if (isAbortError(caught)) {
-          throw caught
-        }
-        await this.#executeCommandStep(['input', 'keyevent', 'KEYCODE_PASTE'], signal)
-        return [
-          'input keyevent KEYCODE_PASTE',
-          `ADB Keyboard paste fallback failed: ${
-            caught instanceof Error ? caught.message : String(caught)
-          }`,
-        ].join('\n')
-      }
-    }
-
-    const sequence = buildInputCommandSequence({ action: 'input_text', text }, this.#timing)
-    const executed: string[] = []
-    for (const step of sequence) {
-      await this.#executeCommandStep(step, signal)
-      executed.push(isWaitStep(step) ? `wait ${step.waitMs}ms` : step.join(' '))
-    }
-    return executed.join('\n')
-  }
-
-  async #sendAdbKeyboardText(text: string) {
+  async #sendAdbKeyboardText(text: string, signal?: AbortSignal, sensitive = false) {
     const command = [
       'am',
       'broadcast',
@@ -703,39 +812,64 @@ export class WebAdbDeviceBackend implements DeviceBackend {
       encodeAdbKeyboardText(text),
     ]
     const adb = this.#requireAdb()
-    await adb.subprocess.noneProtocol.spawnWait(command)
-    return command
+    if (!sensitive) this.#onDeviceCommand?.(['am', 'broadcast', '-a', 'ADB_INPUT_B64', '<redacted>'])
+    await writeDeviceOnce(() => adb.subprocess.noneProtocol.spawnWait(command), 'Text input', signal)
   }
 
   async #detectAdbKeyboardIme() {
-    const imeList = await this.#requireAdb().subprocess.noneProtocol.spawnWaitText([
-      'ime',
-      'list',
-      '-s',
-    ])
+    const imeList = await this.getInputMethods()
     const keyboardIme = findAdbKeyboardIme(imeList)
     if (!keyboardIme) {
-      throw new DeviceBackendError(ADB_KEYBOARD_MISSING_ERROR)
+      throw new DeviceBackendError(ADB_KEYBOARD_MISSING_ERROR, 'io', undefined, 'not_sent')
     }
     return keyboardIme
   }
 
   async #getCurrentInputMethod() {
-    const result = await this.#requireAdb().subprocess.noneProtocol.spawnWaitText([
-      'settings',
-      'get',
-      'secure',
-      'default_input_method',
-    ])
+    const result = await this.#readDevice('current input method', (adb) =>
+      adb.subprocess.noneProtocol.spawnWaitText([
+        'settings', 'get', 'secure', 'default_input_method',
+      ]),
+    )
     return result.trim()
   }
 
   #requireAdb() {
     if (!this.#adb) {
-      throw new DeviceBackendError('Connect an Android device first.', 'io', 'device-not-connected')
+      throw new DeviceBackendError(
+        'Connect an Android device first.', 'io', 'device-not-connected', 'not_sent',
+      )
     }
 
     return this.#adb
+  }
+}
+
+function redactDeviceCommand(argv: readonly string[]): readonly string[] {
+  if (argv[0] === 'input' && argv[1] === 'text') return ['input', 'text', '<redacted>']
+  if (argv[0] === 'cmd' && argv[1] === 'clipboard') return ['cmd', 'clipboard', 'set', '<redacted>']
+  if (argv[0] === 'am' && argv[1] === 'broadcast' && argv.includes('ADB_INPUT_B64')) {
+    return ['am', 'broadcast', '-a', 'ADB_INPUT_B64', '<redacted>']
+  }
+  return argv
+}
+
+type TextDelivery = {
+  missingReceipt?: DeviceBackendError
+  restoreFailed?: boolean
+}
+
+// Only the final text command can be confirmed by reading the field. A failed
+// setup command or a definitely unsent write must never take this path.
+async function dispatchText(send: () => Promise<void>): Promise<TextDelivery> {
+  try {
+    await send()
+    return {}
+  } catch (caught) {
+    if (caught instanceof DeviceBackendError && caught.writeOutcome === 'unknown') {
+      return { missingReceipt: caught }
+    }
+    throw caught
   }
 }
 

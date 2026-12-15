@@ -128,6 +128,41 @@ describe('validateAction', () => {
     )
   })
 
+  it('validates conditional wait text and disappearance flags', () => {
+    expect(validateAction({ action: 'wait', untilText: 'Loaded', ms: 1600 }, screen)).toEqual({
+      action: 'wait', ms: 1600, untilText: 'Loaded',
+    })
+    expect(validateAction({ action: 'wait', untilText: 'Dialog', absent: true, ms: 5000 }, screen))
+      .toMatchObject({ untilText: 'Dialog', absent: true, ms: 5000 })
+    expect(() => validateAction({ action: 'wait', absent: true, ms: 500 }, screen))
+      .toThrow(/absent requires untilText/)
+    expect(() => validateAction({ action: 'wait', untilText: '   ' }, screen))
+      .toThrow(/untilText must be/)
+  })
+
+  it('validates interact choices separately from take over', () => {
+    expect(validateAction({ action: 'interact', message: 'Pick a plan', options: ['Free', 'Pro'] }, screen))
+      .toEqual({ action: 'interact', message: 'Pick a plan', options: ['Free', 'Pro'] })
+    expect(validateAction({ action: 'interact', message: 'What should I do?' }, screen))
+      .toEqual({ action: 'interact', message: 'What should I do?' })
+    expect(validateAction({ action: 'interact', message: 'Ask', progress: {
+      id: 'account', label: 'Account selected', evidence: 'Business', step: 2,
+    } }, screen)).toMatchObject({ progress: {
+      id: 'account', label: 'Account selected', evidence: 'Business', step: 2,
+    } })
+    expect(() => validateAction({ action: 'interact', message: 'Ask', options: Array(9).fill('x') }, screen))
+      .toThrow(/at most 8/)
+  })
+
+  it('validates bounded progress metadata and preserves unverified evidence', () => {
+    expect(validateAction({ action: 'back', progress: { id: 'p1', label: 'Settings', step: '2' } }, screen))
+      .toMatchObject({ progress: { id: 'p1', label: 'Settings', evidence: '', step: 2 } })
+    expect(() => validateAction({ action: 'back', progress: { id: '', label: 'Settings' } }, screen))
+      .toThrow(/progress.id/)
+    expect(() => validateAction({ action: 'back', progress: { id: 'p1', label: 'x', step: Number.MAX_SAFE_INTEGER + 1 } }, screen))
+      .toThrow(/positive integer/)
+  })
+
   it('normalizes wait durations to a safe range', () => {
     expect(validateAction({ action: 'wait' }, screen)).toEqual({
       action: 'wait',
@@ -470,11 +505,12 @@ describe('buildActionPreview', () => {
         delayMs: 100,
       }),
     ).toBe('repeat 2x back, 100ms delay')
+    expect(buildActionPreview({ action: 'wait', ms: 1000, untilText: 'Ready', absent: true })).toContain('disappears')
     expect(buildActionPreview({ action: 'take_over', message: 'captcha' })).toBe(
       'take over: captcha',
     )
-    expect(buildActionPreview({ action: 'interact', message: 'choose one' })).toBe(
-      'interact: choose one',
+    expect(buildActionPreview({ action: 'interact', message: 'choose one', options: ['A', 'B'] })).toBe(
+      'ask user: choose one (A / B)',
     )
     expect(buildActionPreview({ action: 'call_api', instruction: 'summarize' })).toBe(
       'call api: summarize',

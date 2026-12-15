@@ -64,6 +64,15 @@ describe('buildTrajectoryArtifact', () => {
     })
   })
 
+  it('retains the write warning in the outcome and the underlying timeout on the step', () => {
+    const { thread } = buildThread()
+    thread.currentRunId = 'run_a'
+    recordThreadStatus(thread, 'awaiting_review', 'Check the phone', { failureClass: 'device_write_unknown' })
+    const artifact = buildTrajectoryArtifact({ thread, runId: 'run_a', model: MODEL })
+    expect(artifact.steps[1]?.failure?.class).toBe('device_timeout')
+    expect(artifact.outcome.failureClass).toBe('device_write_unknown')
+  })
+
   it('includes the full context only when explicitly asked', () => {
     const { thread } = buildThread()
     const artifact = buildTrajectoryArtifact({ thread, runId: 'run_a', model: MODEL, includeContext: true })

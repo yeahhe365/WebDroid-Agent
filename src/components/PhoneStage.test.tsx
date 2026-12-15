@@ -43,6 +43,24 @@ function createPendingStep(overrides: Partial<AgentStep> = {}): AgentStep {
   }
 }
 
+function renderInteractiveStage() {
+  const props = {
+    copy: APP_COPY['en-US'],
+    displayedScreenshot: {
+      dataUrl: 'data:image/png;base64,model',
+      screen: { width: 500, height: 1000 },
+    },
+    deviceConnected: true,
+    pendingStep: null,
+    onRunInteractiveAction: vi.fn(),
+  }
+  const { rerender } = render(<PhoneStage {...props} />)
+  const layer = screen.getByLabelText('Screenshot interaction layer')
+  vi.spyOn(layer, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 250, 500))
+  const point = { clientX: 125, clientY: 250, pointerId: 1 }
+  return { props, rerender, layer, point }
+}
+
 describe('PhoneStage', () => {
   it('shows the device dock before a screenshot exists', () => {
     const { container } = render(
@@ -202,6 +220,125 @@ describe('PhoneStage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Run generated action' }))
 
     expect(onRunInteractiveAction).toHaveBeenCalledWith({ action: 'tap', x: 540, y: 1200 })
+    expect(screen.queryByRole('button', { name: 'Run generated action' })).toBeNull()
+    expect(screen.queryByText('tap (540, 1200)')).toBeNull()
+  })
+
+  it('discards drafts and unfinished gestures when the frame changes', () => {
+    const { props, rerender, layer, point } = renderInteractiveStage()
+    const next = { ...props.displayedScreenshot, dataUrl: 'data:image/png;base64,next' }
+    fireEvent.pointerDown(layer, point)
+    fireEvent.pointerUp(layer, point)
+    expect(screen.getByText('tap (250, 500)')).toBeTruthy()
+    rerender(<PhoneStage {...props} displayedScreenshot={next} />)
+    expect(screen.queryByLabelText('Run generated action')).toBeNull()
+    fireEvent.pointerDown(screen.getByLabelText('Screenshot interaction layer'), point)
+    rerender(<PhoneStage {...props} />)
+    fireEvent.pointerUp(screen.getByLabelText('Screenshot interaction layer'), point)
+    expect(screen.queryByLabelText('Run generated action')).toBeNull()
+  })
+
+  it('keeps offline screenshots viewable without sending commands or restoring old drafts', () => {
+    const { props, rerender, layer, point } = renderInteractiveStage()
+    fireEvent.pointerDown(layer, point)
+    fireEvent.pointerUp(layer, point)
+    rerender(<PhoneStage {...props} deviceConnected={false} />)
+    expect(screen.queryByLabelText('Run generated action')).toBeNull()
+    expect(screen.queryByLabelText('Screenshot interaction layer')).toBeNull()
+    fireEvent.click(screen.getByLabelText('Open screenshot for Android screenshot'))
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    rerender(<PhoneStage {...props} />)
+    expect(screen.queryByLabelText('Run generated action')).toBeNull()
+    expect(props.onRunInteractiveAction).not.toHaveBeenCalled()
+  })
+
+  it('discards drafts when a device task starts and prevents commands until idle', () => {
+    const { props, rerender, layer, point } = renderInteractiveStage()
+    fireEvent.pointerDown(layer, point)
+    fireEvent.pointerUp(layer, point)
+    rerender(
+      <PhoneStage {...props} busyTask={{ id: 'run-agent', label: 'Running', startedAt: 0 }} />,
+    )
+    expect(screen.queryByLabelText('Screenshot interaction layer')).toBeNull()
+    expect(screen.queryByLabelText('Run generated action')).toBeNull()
+    rerender(<PhoneStage {...props} />)
+    expect(screen.getByLabelText('Screenshot interaction layer')).toBeTruthy()
+    expect(screen.queryByLabelText('Run generated action')).toBeNull()
+  })
+
+  it('tracks only the initiating pointer and cancels a drag on lost capture', () => {
+    const { layer, point } = renderInteractiveStage()
+    const secondPoint = { clientX: 30, clientY: 20, pointerId: 2 }
+    fireEvent.pointerDown(layer, point)
+    fireEvent.pointerDown(layer, secondPoint)
+    fireEvent.pointerUp(layer, secondPoint)
+    expect(screen.queryByLabelText('Run generated action')).toBeNull()
+    fireEvent.pointerUp(layer, point)
+    expect(screen.getByText('tap (250, 500)')).toBeTruthy()
+    fireEvent.click(screen.getByLabelText('Clear generated action'))
+    fireEvent.pointerDown(layer, point)
+    fireEvent.lostPointerCapture(layer, point)
+    fireEvent.pointerUp(layer, point)
+    expect(screen.queryByLabelText('Run generated action')).toBeNull()
+  })
+
+  it('ignores pointer events on a hidden interaction layer with no bounds', () => {
+    const { layer, point } = renderInteractiveStage()
+    vi.mocked(layer.getBoundingClientRect).mockReturnValue(new DOMRect())
+    fireEvent.pointerDown(layer, point)
+    fireEvent.pointerUp(layer, point)
+    expect(screen.queryByLabelText('Run generated action')).toBeNull()
+  })
+
+  it.each([
+    ['zoom', new DOMRect(0, 0, 312.5, 625)],
+    ['scroll', new DOMRect(0, -100, 250, 500)],
+  ] as const)('does not turn a %s during a press into a swipe', (_, nextBounds) => {
+    const { layer, point } = renderInteractiveStage()
+    fireEvent.pointerDown(layer, point)
+    vi.mocked(layer.getBoundingClientRect).mockReturnValue(nextBounds)
+    fireEvent.pointerUp(layer, point)
+    expect(screen.queryByLabelText('Run generated action')).toBeNull()
+    fireEvent.pointerDown(layer, point)
+    fireEvent.pointerUp(layer, point)
+    expect(screen.getByLabelText('Run generated action')).toBeTruthy()
+  })
+
+  it('discards a two-finger gesture instead of treating the first finger as a swipe', () => {
+    const { layer, point } = renderInteractiveStage()
+    const first = { ...point, pointerType: 'touch', isPrimary: true }
+    const second = { ...point, pointerType: 'touch', pointerId: 2, isPrimary: false }
+    fireEvent.pointerDown(layer, first)
+    fireEvent.pointerDown(layer, second)
+    fireEvent.pointerUp(layer, { ...second, clientX: 210 })
+    fireEvent.pointerUp(layer, { ...first, clientX: 40 })
+    expect(screen.queryByLabelText('Run generated action')).toBeNull()
+    fireEvent.pointerDown(layer, first)
+    fireEvent.pointerUp(layer, first)
+    expect(screen.getByText('tap (250, 500)')).toBeTruthy()
+  })
+
+  it('places the draft opposite the tap within a scrolled, zoomed phone viewport', () => {
+    const { layer, point, props } = renderInteractiveStage()
+    const viewport = layer.closest('.phone-viewport')!
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 300, 150, 200))
+    for (const clientY of [480, 320]) {
+      const tap = { ...point, clientY }
+      fireEvent.pointerDown(layer, tap)
+      fireEvent.pointerUp(layer, tap)
+      const bar = screen.getByLabelText('Run generated action').closest('.screenshot-command-draft')!
+      expect(bar.hasAttribute('data-above')).toBe(clientY === 480)
+      expect(bar.textContent).toContain(`tap (250, ${clientY * 2})`)
+    }
+    expect(props.onRunInteractiveAction).not.toHaveBeenCalled()
+  })
+
+  it('ignores a stylus barrel button press', () => {
+    const { layer, point } = renderInteractiveStage()
+    const pen = { ...point, pointerType: 'pen', button: 2 }
+    fireEvent.pointerDown(layer, pen)
+    fireEvent.pointerUp(layer, pen)
+    expect(screen.queryByLabelText('Run generated action')).toBeNull()
   })
 
   it('clamps manually generated tap coordinates to the valid screen edge', () => {
@@ -278,6 +415,31 @@ describe('PhoneStage', () => {
     )
 
     expect(container.querySelector('.tap-marker')).toBeNull()
+  })
+
+  it('centers the agent cursor on the mapped tap within a letterboxed image and hides stale cursors', () => {
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 0, 600, 500))
+    const props = {
+      copy: APP_COPY['en-US'],
+      displayedScreenshot: {
+        dataUrl: 'data:image/png;base64,model',
+        screen: { width: 500, height: 1000 },
+      },
+      runningAgent: true,
+      pendingStep: createPendingStep(),
+    }
+    const { rerender } = render(<PhoneStage {...props} />)
+    bounds.mockRestore()
+    // A 250×500 image has its center at (125, 250). The cursor origin is its 12px inset.
+    expect(screen.getByTestId('agent-cursor').style.transform).toContain('translate3d(113px, 238px, 0)')
+    rerender(
+      <PhoneStage
+        {...props}
+        displayedScreenshot={{ ...props.displayedScreenshot, dataUrl: 'data:image/png;base64,next' }}
+      />,
+    )
+    expect(screen.queryByTestId('agent-cursor')).toBeNull()
   })
 
   it('creates a swipe action from a screenshot drag', () => {
@@ -436,6 +598,56 @@ describe('PhoneStage', () => {
     expect(zoomSurface.getAttribute('style')).toContain('width: 100%')
   })
 
+  it('keeps modifier-wheel zoom inside the preview without intercepting normal scrolling', () => {
+    const { layer } = renderInteractiveStage()
+    expect(fireEvent.wheel(layer, { deltaY: -1, cancelable: true })).toBe(true)
+    expect(screen.getByText('100%')).toBeTruthy()
+    expect(fireEvent.wheel(layer, { ctrlKey: true, deltaY: -1, cancelable: true })).toBe(false)
+    expect(screen.getByText('125%')).toBeTruthy()
+    expect(fireEvent.wheel(layer, { metaKey: true, deltaY: 1, cancelable: true })).toBe(false)
+    expect(screen.getByText('100%')).toBeTruthy()
+  })
+
+  it('fits a rotated screenshot to the horizontal stage while keeping its zoom level', () => {
+    const { props, rerender, layer } = renderInteractiveStage()
+    fireEvent.click(screen.getByLabelText('Zoom in screenshot'))
+    const landscape = { dataUrl: 'data:image/png;base64,next', screen: { width: 1000, height: 500 } }
+    rerender(<PhoneStage {...props} displayedScreenshot={landscape} />)
+    expect(layer.closest('.phone-stage-landscape')).toBeTruthy()
+    expect(screen.getByText('125%')).toBeTruthy()
+    rerender(<PhoneStage {...props} />)
+    expect(layer.closest('.phone-stage-landscape')).toBeNull()
+    expect(screen.getByText('125%')).toBeTruthy()
+  })
+
+  it('fits both axes in the lightbox and consumes only vertical wheel zoom', () => {
+    renderInteractiveStage()
+    fireEvent.click(screen.getByLabelText('Open screenshot for Android screenshot'))
+    const image = screen.getByRole('dialog').querySelector('img')!
+    expect(image.style.maxWidth).toBe('100%')
+    expect(fireEvent.wheel(image, { deltaX: 20, cancelable: true })).toBe(true)
+    expect(image.style.height).toBe('100%')
+    expect(fireEvent.wheel(image, { deltaY: -15, ctrlKey: true, cancelable: true })).toBe(false)
+    expect(image.style.height).toBe('115%')
+    expect(image.style.maxWidth).toBe('115%')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.getByText('100%')).toBeTruthy()
+  })
+
+  it('keeps zoom and fullscreen through live frames and resets both when going offline', () => {
+    const { props, rerender } = renderInteractiveStage()
+    fireEvent.click(screen.getByLabelText('Zoom in screenshot'))
+    fireEvent.click(screen.getByLabelText('Show phone fullscreen'))
+    const next = { ...props.displayedScreenshot, dataUrl: 'data:image/png;base64,next' }
+    rerender(<PhoneStage {...props} displayedScreenshot={next} />)
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(screen.getByText('125%')).toBeTruthy()
+    rerender(<PhoneStage {...props} displayedScreenshot={next} deviceConnected={false} />)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByText('100%')).toBeTruthy()
+    expect(document.body.style.overflow).toBe('')
+  })
+
   it('places screenshot controls on the preview area instead of inside the phone frame', () => {
     render(
       <PhoneStage
@@ -512,6 +724,18 @@ describe('PhoneStage', () => {
     expect(layoutCss).toMatch(/@media \(min-width: 900px\) \{/)
   })
 
+  it('fits both panes below a device warning on short screens', () => {
+    // The English warning and navigation occupy 244px on a 320×568 screen,
+    // or 133px at 568×320. Both the chat and its parent must be able to shrink.
+    const compact = responsiveCss.split('@media (max-height: 680px) {')[1]?.split('\n}')[0] ?? ''
+    const landscape = responsiveCss.split('and (max-height: 480px) {')[1]?.split('\n}')[0] ?? ''
+    const floor = (block: string) => Number(block.match(/\.workspace\s*\{[^}]*min-height:\s*(\d+)px/)?.[1])
+    expect(floor(compact)).toBeLessThanOrEqual(568 - 244 - 6)
+    expect(compact).toMatch(/\.workspace \.chat-shell\s*\{[^}]*min-height:\s*0/)
+    expect(floor(landscape)).toBeLessThanOrEqual(320 - 133 - 4)
+    expect(landscape).toMatch(/\.device-quick-controls\s*\{[^}]*grid-template-columns:/)
+  })
+
   it('never squashes the phone when the column is narrower than the phone is tall', () => {
     // Between 900px and 1099px the phone column is capped at ~380px. Sized by
     // height alone the frame kept the height it wanted and merely got clamped
@@ -546,6 +770,7 @@ describe('PhoneStage', () => {
 
     const fullscreenPhone = screen.getByRole('dialog', { name: 'Fullscreen phone preview' })
     expect(fullscreenPhone.className).toContain('phone-frame-fullscreen')
+    expect(document.activeElement).toBe(screen.getByLabelText('Exit phone fullscreen'))
 
     fireEvent.keyDown(window, { key: 'Escape' })
 
@@ -564,12 +789,24 @@ describe('PhoneStage', () => {
       />,
     )
 
+    fireEvent.click(screen.getByLabelText('Zoom in screenshot'))
     fireEvent.click(screen.getByRole('button', { name: 'Show phone fullscreen' }))
     expect(document.body.style.overflow).toBe('hidden')
 
     rerender(<PhoneStage copy={APP_COPY['en-US']} displayedScreenshot={null} pendingStep={null} />)
 
     expect(screen.queryByRole('dialog', { name: 'Fullscreen phone preview' })).toBeNull()
+    expect(document.body.style.overflow).toBe('')
+
+    rerender(
+      <PhoneStage
+        copy={APP_COPY['en-US']}
+        displayedScreenshot={{ dataUrl: 'data:image/png;base64,next', screen: { width: 500, height: 1000 } }}
+        pendingStep={null}
+      />,
+    )
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByText('100%')).toBeTruthy()
     expect(document.body.style.overflow).toBe('')
   })
 

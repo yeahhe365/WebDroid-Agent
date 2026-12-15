@@ -1,4 +1,4 @@
-import { AlertTriangle, X } from 'lucide-react'
+import { AlertTriangle, MessageSquare, Smartphone, X } from 'lucide-react'
 import {
   Suspense,
   useCallback,
@@ -10,13 +10,16 @@ import {
 } from 'react'
 import { LazyWebAdbDeviceBackend } from './adapters/lazyWebAdbBackend'
 import type { AgentStep } from './lib/agent'
+import type { ChatSubmissionMode } from './lib/chatInteraction'
+import type { ChatReceipt } from './hooks/useAgentRunController'
 import type { AgentAction } from './lib/actionTypes'
 import type { ActionProtocol } from './lib/actionProtocol'
 import { createOpenAiClient, type ModelClientNotice } from './lib/openAiClient'
 import { createOpenAiResponsesClient } from './lib/openAiResponsesClient'
 import { createGeminiClient } from './lib/geminiClient'
 import { isGeminiProvider } from './lib/geminiTypes'
-import { isOpenAiProvider } from './lib/modelProviders'
+import { inferProviderPreset, isOpenAiProvider } from './lib/modelProviders'
+import { isValidBaseUrl } from './lib/baseUrlValidation'
 import type { ModelConfig } from './lib/openAiTypes'
 import { OPENAI_PROXY_TOKEN_URL, OPENAI_PROXY_URL } from './lib/openAiRuntimeConfig'
 import { fetchProxyToken } from './lib/proxyToken'
@@ -31,15 +34,22 @@ import {
   type AppSettings,
 } from './lib/settings'
 import { createDefaultActionToolRegistry, type ActionToolName } from './lib/toolRegistry'
-import { loadMemoryItems, rememberMemoryItem, saveMemoryItems } from './lib/memory'
+import { MEMORY_KEY, isSensitiveMemory, loadMemoryItems, addAutomaticMemory, saveMemoryItems } from './lib/memory'
 import { sensitiveCategory } from './lib/sensitiveFilter'
 import { downloadJsonFile, pickAndReadJsonFile } from './lib/fileExport'
 import { buildTrajectoryArtifact } from './lib/trajectory'
 import { parseChatHistoryImport } from './lib/agentThread'
+import { groupChatItems } from './lib/chatRun'
+import { getThreadRun } from './lib/taskRuns'
 import {
   requestTaskNotificationPermission,
   showTaskNotification,
 } from './lib/taskNotifications'
+import type { StudioPage } from './components/Studio'
+import type { VoiceDraft } from './components/VoicePanel'
+import { useRoutes } from './hooks/useRoutes'
+import { useAutomations } from './hooks/useAutomations'
+import { createModelRouter, wrapModelClient } from './lib/modelRouter'
 import { useAgentRunController } from './hooks/useAgentRunController'
 import { useConfigTargetScroll } from './hooks/useConfigTargetScroll'
 import { useDeviceController } from './hooks/useDeviceController'
@@ -52,8 +62,8 @@ import { useSplitPane, WORKSPACE_SPLIT_STORAGE_KEY } from './hooks/useSplitPane'
 import { useBusyTask } from './hooks/useBusyTask'
 import { useBusyTaskDocumentTitle } from './hooks/useBusyTaskDocumentTitle'
 import { useDocumentPreferences } from './hooks/useDocumentPreferences'
+import { useLatestValue } from './hooks/useLatestValue'
 import { useLocalResourcesState } from './hooks/useLocalResourcesState'
-import { useCrossTabSettings } from './hooks/useCrossTabSettings'
 import { useOpenOverlayCount } from './hooks/useOpenOverlayCount'
 import { usePersistedSettings } from './hooks/usePersistedSettings'
 import { useRepositoryStats } from './hooks/useRepositoryStats'
@@ -61,8 +71,8 @@ import { useRunLog } from './hooks/useRunLog'
 import { useStorageEstimate } from './hooks/useStorageEstimate'
 import { AppProvider } from './components/AppContext'
 import { AppTopbar } from './components/AppTopbar'
-import { focusChatComposer } from './lib/chatComposer'
-import { ConfigSidebar } from './components/ConfigSidebar'
+import { isWebUsbSupported } from './adapters/webUsbSupport'
+import { createChatDrafts, focusChatComposer } from './lib/chatComposer'
 import { DeviceQuickControls } from './components/DeviceQuickControls'
 import { PhoneStage } from './components/PhoneStage'
 import { ConversationPanel } from './components/ConversationPanel'
@@ -77,7 +87,7 @@ import { UNKNOWN_APP_NAME } from './lib/deviceState'
 import { lazyWithRetry } from './lib/lazyWithRetry'
 
 function createModelClient(
-  modelConfig: ModelConfig,
+  provider: ModelConfig['provider'],
   onNotice?: (notice: ModelClientNotice) => void,
 ) {
   const proxyTokenUrl = OPENAI_PROXY_URL ? OPENAI_PROXY_TOKEN_URL : undefined
@@ -85,10 +95,10 @@ function createModelClient(
     ? () => fetchProxyToken(proxyTokenUrl)
     : undefined
 
-  if (isGeminiProvider(modelConfig.provider)) {
+  if (isGeminiProvider(provider)) {
     return createGeminiClient(globalThis.fetch)
   }
-  if (isOpenAiProvider(modelConfig.provider)) {
+  if (isOpenAiProvider(provider)) {
     return createOpenAiResponsesClient(globalThis.fetch, {
       proxyUrl: OPENAI_PROXY_URL,
       proxyTokenProvider,
@@ -101,8 +111,14 @@ function createModelClient(
   })
 }
 
+const Studio = lazyWithRetry(() => import('./components/Studio').then(({ Studio }) => ({ default: Studio })))
+const createBackend = () => new LazyWebAdbDeviceBackend()
+
 const SettingsDialog = lazyWithRetry(() =>
   import('./components/SettingsDialog').then((module) => ({ default: module.SettingsDialog })),
+)
+const ConfigSidebar = lazyWithRetry(() =>
+  import('./components/ConfigSidebar').then((module) => ({ default: module.ConfigSidebar })),
 )
 const TutorialPanel = lazyWithRetry(() =>
   import('./components/TutorialPanel').then((module) => ({ default: module.TutorialPanel })),
@@ -129,8 +145,20 @@ const ToastViewport = lazyWithRetry(() =>
 
 function App() {
   const settings = useMemo(() => loadSettings(), [])
-  const [backend] = useState(() => new LazyWebAdbDeviceBackend())
+  const [backend] = useState(createBackend)
+  const [studio, setStudio] = useState<StudioPage | null>(null)
+  const closeStudio = () => setStudio(null)
+  const routes = useRoutes()
+  const [modelRouter] = useState(createModelRouter)
   const [modelConfig, setModelConfig] = useState<ModelConfig>(settings.modelConfig)
+  // Keep the editable text intact while sending the same normalized values as Test connection.
+  const runtimeModel = useMemo(() => ({
+    ...modelConfig,
+    provider: modelConfig.provider ?? inferProviderPreset(modelConfig.baseUrl, modelConfig.model),
+    baseUrl: modelConfig.baseUrl.trim(),
+    apiKey: modelConfig.apiKey.trim(),
+    model: modelConfig.model.trim(),
+  }), [modelConfig])
   const [actionProtocol, setActionProtocol] = useState<ActionProtocol>(settings.actionProtocol)
   const [disabledActionTools, setDisabledActionTools] = useState<ActionToolName[]>(
     settings.disabledActionTools,
@@ -138,6 +166,18 @@ function App() {
   const actionToolRegistry = useMemo(
     () => createDefaultActionToolRegistry(disabledActionTools),
     [disabledActionTools],
+  )
+  const [languageMode, setLanguageMode] = useState(settings.languageMode)
+  const activeLocale = useMemo(() => resolveLocale(languageMode), [languageMode])
+  const copy = APP_COPY[activeLocale]
+  const zh = activeLocale === 'zh-CN'
+  useEffect(() => { modelRouter.bind(runtimeModel) }, [modelRouter, runtimeModel])
+  useEffect(() => () => modelRouter.clear(), [modelRouter])
+  const [chatDrafts] = useState(createChatDrafts)
+  const [voiceDrafts] = useState(() => new Map<string, VoiceDraft>())
+  const appContextValue = useMemo(
+    () => ({ copy, locale: activeLocale, chatDrafts }),
+    [activeLocale, copy, chatDrafts],
   )
   const {
     appCards,
@@ -153,11 +193,18 @@ function App() {
     updateAppCardsJson,
     updateCustomToolsJson,
     updateSecretRecordsJson,
-  } = useLocalResourcesState()
+  } = useLocalResourcesState(copy)
   const [historySidebarOpen, setHistorySidebarOpen] = useState(false)
   const [maxSteps, setMaxSteps] = useState(settings.maxSteps)
   const [memoryEnabled, setMemoryEnabled] = useState(settings.memoryEnabled)
   const [memoryItems, setMemoryItems] = useState(() => loadMemoryItems())
+  useEffect(() => {
+    function sync(event: StorageEvent) {
+      if (event.key === null || event.key === MEMORY_KEY) setMemoryItems(loadMemoryItems())
+    }
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  }, [])
   const [screenBlackoutDuringAutoControl, setScreenBlackoutDuringAutoControl] = useState(
     settings.screenBlackoutDuringAutoControl,
   )
@@ -166,10 +213,6 @@ function App() {
     settings.taskNotificationsEnabled,
   )
   const [themeMode, setThemeMode] = useState(settings.themeMode)
-  const [languageMode, setLanguageMode] = useState(settings.languageMode)
-  const activeLocale = useMemo(() => resolveLocale(languageMode), [languageMode])
-  const copy = APP_COPY[activeLocale]
-  const appContextValue = useMemo(() => ({ copy, locale: activeLocale }), [activeLocale, copy])
   const [configSidebarOpen, setConfigSidebarOpen] = useState(false)
   const {
     containerRef: workspaceSplitRef,
@@ -215,13 +258,28 @@ function App() {
   // are read per request.
   const client = useMemo(
     () =>
-      createModelClient(modelConfig, (notice: ModelClientNotice) => {
+      wrapModelClient(createModelClient(runtimeModel.provider, (notice: ModelClientNotice) => {
         addLog({ tone: 'warn', title: copy.streamUsageUnavailable, detail: notice.message })
+      }), {
+        router: modelRouter, createClient: createModelClient,
+        onFallback: model => addLog({tone: 'warn', title: zh ? '已切换备用模型' : 'Switched to fallback model', detail: model}),
       }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [modelConfig.provider, addLog, copy.streamUsageUnavailable],
+    [runtimeModel.provider, addLog, copy.streamUsageUnavailable, modelRouter, zh],
   )
   const { dismissToast, pushToast, toasts } = useToasts()
+  useEffect(() => {
+    const status = routes.status
+    if (!status || status === 'recorded' || status === 'stopped' || status === 'done') return
+    const title = {
+      recovered: zh ? '已找回上次示范的草稿，请核对后保存。' : 'Recovered your demonstration. Review and save it.',
+      unsupported: zh ? '示范已停止，敏感或无法识别的操作未录入。' : 'Recording stopped. A sensitive or unsupported action was omitted.',
+      changed: zh ? '页面或控件无法核对，路线已停止。' : 'Route stopped. The screen or control could not be verified.',
+      device: zh ? '路线已停止，请重新选择原手机。' : 'Route stopped. Select the original phone again.',
+      limit: zh ? '示范已达到 40 步，请保存路线。' : 'Recording reached 40 steps. Save your route.',
+      review: zh ? '操作可能已生效，路线已停止，请核对手机。' : 'Route stopped. Check the phone before repeating the action.',
+    }[status]
+    pushToast({ tone: 'warn', title, detail: zh ? '工具中心 → 示范与回放' : 'Tools → Teach & repeat' })
+  }, [routes.status, zh, pushToast])
   // Device failures are raised outside React and carry an English message; the
   // code they carry is what makes the banner and the log readable.
   const formatTaskError = useCallback(
@@ -236,7 +294,8 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [clearHistoryConfirmOpen, setClearHistoryConfirmOpen] = useState(false)
   const [tutorialOpen, setTutorialOpen] = useState(false)
-  const [runLogOpen, setRunLogOpen] = useState(false)
+  const [inspect, setInspect] = useState<{ runId?: string; sourceStep?: number } | null>(null)
+  const runLogOpen = inspect !== null
   const runLogDrawerRef = useRef<HTMLElement | null>(null)
   const runLogCloseButtonRef = useRef<HTMLButtonElement | null>(null)
   const { repositoryStats, repositoryStatsStatus } = useRepositoryStats(settingsOpen)
@@ -257,7 +316,8 @@ function App() {
     [],
   )
   const settleSensitiveActionRequest = useCallback((confirmed: boolean) => {
-    sensitiveActionResolverRef.current?.(confirmed)
+    if (!sensitiveActionResolverRef.current) return
+    sensitiveActionResolverRef.current(confirmed)
     sensitiveActionResolverRef.current = null
     setSensitiveActionRequest(null)
     if (confirmed) {
@@ -266,15 +326,23 @@ function App() {
       appendAuditEntry({ type: 'sensitive_action_cancelled', timestamp: Date.now() })
     }
   }, [])
-  const resetPendingStep = useCallback(() => setPendingStep(null), [])
+  // The connection can disappear while an agent is awaiting a model response or user approval.
+  const stopOnDisconnectRef = useRef<(() => void) | null>(null)
+  const resetPendingStep = useCallback(() => {
+    stopOnDisconnectRef.current?.()
+    settleSensitiveActionRequest(false)
+    setPendingStep(null)
+  }, [settleSensitiveActionRequest])
   const device = useDeviceController({
     addLog,
     backend,
+    createBackend,
+    beforeDirectAction: routes.beforeDirectAction,
     busyTask,
     confirmSensitiveActionRequest: requestSensitiveActionConfirmation,
     copy,
     initialSettings: settings,
-    modelConfig,
+    modelConfig: runtimeModel,
     onPendingStepReset: resetPendingStep,
     runTask,
   })
@@ -298,6 +366,7 @@ function App() {
   const [unrestrictedConfirmOpen, setUnrestrictedConfirmOpen] = useState(false)
   const unrestrictedResolverRef = useRef<((confirmed: boolean) => void) | null>(null)
   const requestUnrestrictedModeConfirmation = useCallback(() => {
+    unrestrictedResolverRef.current?.(false)
     return new Promise<boolean>((resolve) => {
       unrestrictedResolverRef.current = resolve
       setUnrestrictedConfirmOpen(true)
@@ -331,9 +400,14 @@ function App() {
     },
     [device.actions, requestUnrestrictedModeConfirmation],
   )
-  const hasModelConfig = Boolean(modelConfig.baseUrl && modelConfig.apiKey && modelConfig.model)
+  const hasModelConfig = Boolean(
+    runtimeModel.apiKey && runtimeModel.model && isValidBaseUrl(runtimeModel.baseUrl),
+  )
+  const webUsbAvailable = isWebUsbSupported()
   const agentReady = device.connected && hasModelConfig
+  // Once the workspace opens, losing a connection must not unmount it and discard drafts.
   const showSetupHome = !agentReady && !setupDismissed
+  if (agentReady && !setupDismissed) setSetupDismissed(true)
   const isAgentRunning = busyTask?.id === 'run-agent'
   const handleEnterWorkspace = useCallback(() => {
     dismissSetup()
@@ -344,7 +418,7 @@ function App() {
     setWorkspaceTab('chat')
     setSettingsOpen(false)
     setTutorialOpen(false)
-    setRunLogOpen(false)
+    setInspect(null)
     openConfigTarget('model')
   }, [dismissSetup, openConfigTarget])
   const handleConfigureDeviceFromSetup = useCallback(() => {
@@ -352,7 +426,7 @@ function App() {
     setWorkspaceTab('phone')
     setSettingsOpen(false)
     setTutorialOpen(false)
-    setRunLogOpen(false)
+    setInspect(null)
     openConfigTarget('device')
   }, [dismissSetup, openConfigTarget])
   const handleReadinessClick = useCallback(() => {
@@ -425,14 +499,13 @@ function App() {
       unrestrictedMode,
     ],
   )
+  const currentSettingsRef = useLatestValue(currentSettings)
+  const busyTaskRef = useLatestValue(busyTask)
   useDocumentPreferences(themeMode, activeLocale)
   useBusyTaskDocumentTitle(busyTask)
   usePersistedSettings(currentSettings, undefined, () => {
     pushToast({ tone: 'warn', title: copy.settingsNotSaved, durationMs: 12000 })
-  })
-  // Another tab's settings write must land here before our next save, or this tab's
-  // stale copy overwrites it.
-  useCrossTabSettings(currentSettings, applySettings)
+  }, applySettings)
   const modalOverlayOpen =
     settingsOpen ||
     configSidebarOpen ||
@@ -445,17 +518,24 @@ function App() {
       // Memory is injected into every later prompt, so a credential that lands
       // here is a credential sent to the model provider for good.
       const category = sensitiveCategory(information)
-      if (category) {
-        addLog({ tone: 'warn', title: copy.memoryRejectedSensitive, detail: category })
+      if (category || isSensitiveMemory(information)) {
+        addLog({ tone: 'warn', title: copy.memoryRejectedSensitive, detail: category ?? undefined })
         return
       }
-      setMemoryItems((current) => {
-        const next = rememberMemoryItem(current, information)
-        saveMemoryItems(next)
-        return next
-      })
+      // A different tab may have edited the library since this task began.
+      const current = loadMemoryItems()
+      const next = addAutomaticMemory(current, information)
+      if (!next) {
+        pushToast({ tone: 'warn', title: copy.memoryFull })
+        return
+      }
+      if (!saveMemoryItems(next, undefined, current)) {
+        pushToast({ tone: 'warn', title: copy.memoryNotSaved })
+        return
+      }
+      setMemoryItems(next)
     },
-    [addLog, copy.memoryRejectedSensitive],
+    [addLog, copy.memoryFull, copy.memoryNotSaved, copy.memoryRejectedSensitive, pushToast],
   )
   const handleTaskNotificationsEnabledChange = useCallback(
     async (enabled: boolean) => {
@@ -475,7 +555,7 @@ function App() {
   )
   const handleRunEndNotification = useCallback(
     (notification: { title: string; detail?: string }) => {
-      if (!taskNotificationsEnabled) {
+      if (!currentSettingsRef.current.taskNotificationsEnabled) {
         return
       }
 
@@ -484,17 +564,19 @@ function App() {
         detail: notification.detail,
       })
     },
-    [taskNotificationsEnabled],
+    [currentSettingsRef],
   )
   useEffect(
     () => () => {
       sensitiveActionResolverRef.current?.(false)
+      unrestrictedResolverRef.current?.(false)
     },
     [],
   )
 
   const {
     activeThreadId,
+    historyPersistent,
     clearHistoryThreads,
     conversation,
     deleteHistoryThread: deleteStoredHistoryThread,
@@ -502,6 +584,8 @@ function App() {
     exportChatHistory,
     importChatHistory,
     interactionItems,
+    loadHistoryMessages,
+    refreshThreadSummaries,
     selectHistoryThread: selectStoredHistoryThread,
     sessionSummary,
     startNewSession,
@@ -513,23 +597,44 @@ function App() {
     currentSettings,
     initialSettings: settings,
     onSessionStateChange: device.applySessionDeviceState,
+    getDraft: chatDrafts.get,
   })
+  const restoreUnsent = useCallback((message: string, id: string) => {
+    // Use the chat selected by the failed save, never a later user selection.
+    const draft = chatDrafts.get(id)
+    if (draft !== message) chatDrafts.set(id, draft.trim() ? `${draft}\n${message}` : message)
+    pushToast({ tone: 'warn', title: copy.messageUnsent })
+  }, [chatDrafts, copy.messageUnsent, pushToast])
   const {
+    automationReady,
+    confirmingPhone,
+    settlePhone,
+    runAutomationTask,
+    queue,
     executePendingStep,
     pauseCurrentRun,
     queuedChatMessageCount,
     resumeRun,
     runPausing,
+    runStopping,
+    runId,
+    supplements,
+    exchange,
+    resolveExchange,
     stopCurrentRun,
     submitChatMessage,
   } = useAgentRunController({
+    activeThreadId,
     actionToolRegistry,
     actionProtocol,
     addLog,
     appCards,
-    backend,
+    backend: device.activeBackend,
+    deviceKey: device.taskDeviceKey,
+    connectionSignal: device.connectionSignal,
     busyTask,
-    canRunAgent: device.connected && hasModelConfig,
+    canRunAgent: agentReady,
+    historyPersistent,
     client,
     copy,
     customTools,
@@ -538,8 +643,9 @@ function App() {
     maxSteps,
     memoryEnabled,
     memoryItems,
-    modelConfig,
+    modelConfig: runtimeModel,
     onMemoryItem: rememberMemory,
+    onQueuedMessageUnsent: restoreUnsent,
     onRunEndNotification: handleRunEndNotification,
     pendingStep,
     runTask,
@@ -553,6 +659,47 @@ function App() {
     unrestrictedMode,
     onIrreversibleBlocked: handleIrreversibleBlocked,
   })
+  useEffect(() => {
+    stopOnDisconnectRef.current = stopCurrentRun
+  }, [stopCurrentRun])
+  const automations = useAutomations({
+    ready: automationReady && !routes.recording && !routes.playing,
+    busy: Boolean(busyTask), deviceId: device.taskDeviceKey?.startsWith('sha256:') ? device.taskDeviceKey : undefined,
+    deviceName: device.state.deviceInfo?.name, threadId: activeThreadId,
+    runAutomationTask, stop: () => { stopCurrentRun(); settleSensitiveActionRequest(false) },
+    onStart: manual => {
+      if (manual) closeStudio()
+      handleEnterWorkspace()
+    },
+  })
+  const phoneLabel = `${device.state.deviceInfo?.name} · ${device.taskDeviceKey?.slice(-6)}`
+  const originalPhone = device.findTaskPhone(ensureSession().deviceBinding?.key)
+  const openStudio = (page: StudioPage) => {
+    setTutorialOpen(false)
+    setConfigSidebarOpen(false)
+    setHistorySidebarOpen(false)
+    setInspect(null)
+    setSettingsOpen(false)
+    setStudio(page)
+  }
+  function sendMessage(message: string, mode?: ChatSubmissionMode, targetRunId?: string) {
+    if (routes.recording) routes.stop()
+    const receipt: ChatReceipt = { status: 'unsent' }
+    void submitChatMessage(message, mode, targetRunId, receipt).catch(() => setError(copy.chatThreadClaimFailed)).finally(() => {
+      if (receipt.status === 'saved') {
+        pushToast({ tone: 'warn', title: device.connected ? copy.messageSavedNeedsModel : copy.messageSavedNeedsDevice })
+      } else if (receipt.status === 'unsent') {
+        restoreUnsent(message, receipt.draftId ?? activeThreadId)
+      }
+    })
+  }
+  const appendDraft = (text: string) => {
+    const existing = chatDrafts.get(activeThreadId)
+    chatDrafts.set(activeThreadId, existing.trim() ? `${existing}\n${text}` : text)
+    closeStudio()
+    handleEnterWorkspace()
+    requestAnimationFrame(focusChatComposer)
+  }
   const runLogLabels = useMemo(
     () => ({
       clear: copy.clear,
@@ -576,42 +723,36 @@ function App() {
     }),
     [copy],
   )
-  const handleTestModelConnection = useCallback(async () => {
+  const handleTestModelConnection = useCallback(async (signal?: AbortSignal) => {
     const proxyToken =
-      OPENAI_PROXY_URL && OPENAI_PROXY_TOKEN_URL
+      !isGeminiProvider(runtimeModel.provider) && OPENAI_PROXY_URL && OPENAI_PROXY_TOKEN_URL
         ? await fetchProxyToken(OPENAI_PROXY_TOKEN_URL)
         : undefined
     return testModelConnection({
-      modelConfig,
+      modelConfig: runtimeModel,
+      signal,
       proxyToken,
       proxyUrl: OPENAI_PROXY_URL,
     })
-  }, [modelConfig])
+  }, [runtimeModel])
 
   const handleOpenConfigTarget = useCallback(
     (target: Parameters<typeof openConfigTarget>[0]) => {
       setSettingsOpen(false)
       setTutorialOpen(false)
-      setRunLogOpen(false)
+      setInspect(null)
       setHistorySidebarOpen(false)
       openConfigTarget(target)
     },
     [openConfigTarget],
   )
-  const handleToggleConfigSidebar = useCallback(() => {
-    setSettingsOpen(false)
-    setTutorialOpen(false)
-    setRunLogOpen(false)
-    setHistorySidebarOpen(false)
-    setConfigSidebarOpen((current) => !current)
-  }, [])
   const handleOpenConfig = useCallback(() => {
     // The drawer only exists inside the workspace branch. Opening it from the setup
     // page used to flip aria-expanded and render nothing, leaving a dead toggle.
     dismissSetup()
     setSettingsOpen(false)
     setTutorialOpen(false)
-    setRunLogOpen(false)
+    setInspect(null)
     setHistorySidebarOpen(false)
     setConfigSidebarOpen((current) => !current)
   }, [dismissSetup])
@@ -622,10 +763,14 @@ function App() {
     setTutorialOpen(false)
     setConfigSidebarOpen(false)
     setHistorySidebarOpen(false)
-    setRunLogOpen((current) => !current)
+    setInspect((current) => current ? null : {})
   }, [dismissSetup])
+  const handleOpenRunLog = useCallback((targetRunId?: string, sourceStep?: number) => {
+    setInspect({ runId: targetRunId, sourceStep })
+  }, [])
   const handleSelectWorkspaceTab = useCallback((tab: WorkspaceTab) => {
     setWorkspaceTab(tab)
+    if (tab === 'phone') setHistorySidebarOpen(false)
   }, [])
 
   function updateConfig<Key extends keyof ModelConfig>(key: Key, value: ModelConfig[Key]) {
@@ -661,6 +806,7 @@ function App() {
   async function handleExportChatHistory() {
     const result = await exportChatHistory()
     if (!result) {
+      pushToast({ tone: 'warn', title: copy.historyExportFailed })
       return
     }
     downloadJsonFile('webdroid-agent-chat-history.json', {
@@ -673,28 +819,19 @@ function App() {
     pushToast({ tone: 'ok', title: copy.chatHistoryExported(result.count) })
   }
 
-  function handleExportTrajectory() {
+  function handleExportTrajectory(requestedRunId?: string) {
     const session = ensureSession()
-    const lastTurn = [...session.turns].reverse().find((turn) => turn.runId)
-    if (!lastTurn?.runId) {
+    const runId = requestedRunId ?? session.currentRunId ?? session.runs?.at(-1)?.runId ??
+      groupChatItems(interactionItems).findLast((item) => item.type === 'run')?.runId
+    if (!runId || !getThreadRun(session, runId)) {
       addLog({ tone: 'warn', title: copy.exportTrajectoryUnavailable })
       pushToast({ tone: 'warn', title: copy.exportTrajectoryUnavailable })
       return
     }
-    // Neither `includeContext` nor `includeDiagnostics` is set: the file is meant
-    // to be committed and shared, so prompt context and unredacted provider error
-    // text stay out of it.
+    // Use the recorded model and leave prompt context and provider diagnostics out of the file.
     downloadJsonFile(
       'webdroid-agent-trajectory.json',
-      buildTrajectoryArtifact({
-        thread: session,
-        runId: lastTurn.runId,
-        model: {
-          provider: modelConfig.provider,
-          model: modelConfig.model,
-          actionProtocol,
-        },
-      }),
+      buildTrajectoryArtifact({ thread: session, runId }),
     )
     addLog({ tone: 'info', title: copy.trajectoryExported })
     pushToast({ tone: 'ok', title: copy.trajectoryExported })
@@ -719,10 +856,19 @@ function App() {
       pushToast({ tone: 'warn', title: copy.importInvalidFile })
       return
     }
-    const imported = await importChatHistory(threads)
-    pushToast({
-      tone: imported > 0 ? 'ok' : 'warn',
-      title: imported > 0 ? copy.chatHistoryImported(imported) : copy.importInvalidFile,
+    if (busyTaskRef.current) {
+      pushToast({ tone: 'warn', title: copy.waitForCurrentRun })
+      return
+    }
+    await runTask('update-history', copy.importChatHistory, async () => {
+      const previous = ensureSession()
+      const imported = await importChatHistory(threads)
+      if (previous !== ensureSession()) setPendingStep(null)
+      pushToast({
+        tone: imported === threads.length ? 'ok' : 'warn',
+        title: imported > 0 ? copy.chatHistoryImported(imported) : copy.historyUpdateFailed,
+        detail: imported > 0 && imported < threads.length ? copy.historyUpdateFailed : undefined,
+      })
     })
   }
 
@@ -750,21 +896,24 @@ function App() {
     if (parsed === null) {
       return
     }
-    const importedSettings = parseSettingsFile(parsed)
+    const current = currentSettingsRef.current
+    const importedSettings = parseSettingsFile(parsed, current)
     if (!importedSettings) {
       addLog({ tone: 'warn', title: copy.importInvalidFile })
       pushToast({ tone: 'warn', title: copy.importInvalidFile })
       return
     }
-    applySettings(mergeImportedSettings(currentSettings, importedSettings))
+    applySettings(mergeImportedSettings(current, importedSettings))
     addLog({ tone: 'info', title: copy.settingsImported })
     pushToast({ tone: 'ok', title: copy.settingsImported })
   }
 
   function startNewChat() {
+    if (busyTask) return
     setPendingStep(null)
     setHistorySidebarOpen(false)
     setWorkspaceTab('chat')
+    setInspect(null)
     startNewSession()
     addLog({ tone: 'info', title: copy.newChatStarted })
   }
@@ -775,6 +924,10 @@ function App() {
 
   function handleReopenSetup() {
     setSettingsOpen(false)
+    setTutorialOpen(false)
+    setConfigSidebarOpen(false)
+    setInspect(null)
+    setHistorySidebarOpen(false)
     setSetupDismissed(false)
     setWorkspaceTab('chat')
     try {
@@ -791,17 +944,26 @@ function App() {
 
   async function confirmClearChatHistory() {
     setClearHistoryConfirmOpen(false)
-    const cleared = await clearHistoryThreads()
-    if (cleared) {
-      setPendingStep(null)
-      setHistorySidebarOpen(false)
-      pushToast({ tone: 'ok', title: copy.chatHistoryCleared })
+    if (busyTask) {
+      pushToast({ tone: 'warn', title: copy.waitForCurrentRun })
+      return
     }
+    await runTask('update-history', copy.clearChatHistory, async () => {
+      if (await clearHistoryThreads()) {
+        chatDrafts.clear()
+        voiceDrafts.clear()
+        setPendingStep(null)
+        setHistorySidebarOpen(false)
+        pushToast({ tone: 'ok', title: copy.chatHistoryCleared })
+      } else {
+        pushToast({ tone: 'warn', title: copy.historyUpdateFailed })
+      }
+    })
   }
 
   async function selectHistoryThread(threadId: string) {
     if (busyTask) {
-      return
+      return false
     }
 
     const restored = await selectStoredHistoryThread(threadId)
@@ -809,7 +971,9 @@ function App() {
       setPendingStep(null)
       setHistorySidebarOpen(false)
       setWorkspaceTab('chat')
+      setInspect(null)
     }
+    return restored
   }
 
   async function deleteHistoryThread(threadId: string) {
@@ -817,16 +981,21 @@ function App() {
       return
     }
 
-    const result = await deleteStoredHistoryThread(threadId)
-    if (result.resetActiveThread) {
-      setPendingStep(null)
-    }
+    await runTask('update-history', copy.deleteThreadAction, async () => {
+      const result = await deleteStoredHistoryThread(threadId)
+      if (result.deleted) {
+        chatDrafts.set(threadId, '')
+        voiceDrafts.delete(threadId)
+      }
+      if (result.resetActiveThread) setPendingStep(null)
+      if (!result.deleted) pushToast({ tone: 'warn', title: copy.historyUpdateFailed })
+    })
   }
 
   function openSettings() {
     setTutorialOpen(false)
     setConfigSidebarOpen(false)
-    setRunLogOpen(false)
+    setInspect(null)
     setHistorySidebarOpen(false)
     setSettingsOpen(true)
   }
@@ -834,13 +1003,14 @@ function App() {
   function toggleTutorial() {
     setSettingsOpen(false)
     setConfigSidebarOpen(false)
-    setRunLogOpen(false)
+    setInspect(null)
     setHistorySidebarOpen(false)
     setTutorialOpen((current) => !current)
   }
 
   function handleStopRun() {
-    stopCurrentRun()
+    if (automations.running) automations.stop()
+    else stopCurrentRun()
     settleSensitiveActionRequest(false)
   }
 
@@ -849,6 +1019,11 @@ function App() {
   }
 
   function handleResumeRun() {
+    if (!agentReady) {
+      handleReadinessClick()
+      return
+    }
+    if (routes.recording) routes.stop()
     void resumeRun()
   }
 
@@ -864,10 +1039,21 @@ function App() {
   const overlaysBlockingConfigToggle = openOverlays - (configSidebarOpen ? 1 : 0)
   const overlaysBlockingRunLogToggle = openOverlays - (runLogOpen ? 1 : 0)
 
+  const focusAfterNavigation = useRef(false)
+  useEffect(() => {
+    if (focusAfterNavigation.current && !showSetupHome && workspaceTab === 'chat') {
+      focusAfterNavigation.current = false
+      focusChatComposer()
+    }
+  }, [showSetupHome, workspaceTab])
   useHotkeys([
     {
       handler: () => {
-        if (openOverlays === 0) {
+        if (openOverlays !== 0) return
+        if (showSetupHome || workspaceTab !== 'chat') {
+          focusAfterNavigation.current = true
+          handleEnterWorkspace()
+        } else {
           focusChatComposer()
         }
       },
@@ -877,7 +1063,7 @@ function App() {
     {
       handler: () => {
         if (overlaysBlockingConfigToggle === 0) {
-          handleToggleConfigSidebar()
+          handleOpenConfig()
         }
       },
       key: 'b',
@@ -894,7 +1080,9 @@ function App() {
     },
   ])
 
-  useOverlayLayer(runLogOpen, () => setRunLogOpen(false))
+  useOverlayLayer(runLogOpen, () => setInspect(null))
+  // Keep Escape handling active while the lazy configuration drawer loads.
+  useOverlayLayer(configSidebarOpen, () => setConfigSidebarOpen(false))
   useDialogFocusTrap({
     active: runLogOpen,
     containerRef: runLogDrawerRef,
@@ -913,6 +1101,9 @@ function App() {
           .join(' ')}
       >
         <AppTopbar
+          toolsLabel={zh ? '工具中心' : 'Tools'}
+          onTools={() => openStudio('home')}
+          toolsOpen={studio !== null}
           deviceConnected={device.connected}
           hasModelConfig={hasModelConfig}
           isAgentRunning={isAgentRunning}
@@ -920,16 +1111,22 @@ function App() {
           isInspectOpen={runLogOpen}
           isSettingsOpen={settingsOpen}
           isTutorialOpen={tutorialOpen}
-          latestLogTitle={logs[0]?.title ?? null}
+          latestLogTitle={!inspect?.runId ? logs[0]?.title ?? null : null}
           modelLabel={modelConfig.model}
           runningStep={sessionSummary?.stepNumber ?? null}
           onOpenConfig={handleOpenConfig}
           onOpenInspect={handleToggleInspect}
           onOpenSettings={openSettings}
+          onReopenSetup={agentReady || showSetupHome ? undefined : handleReopenSetup}
+          onToggleTheme={() => {
+            const dark = themeMode === 'dark' || (themeMode === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
+            setThemeMode(dark ? 'light' : 'dark')
+          }}
           onReadinessClick={showSetupHome ? undefined : handleReadinessClick}
           onPauseRun={handlePauseRun}
           onStopRun={handleStopRun}
           runPausing={runPausing}
+          runStopping={runStopping}
           onToggleTutorial={toggleTutorial}
         />
 
@@ -943,6 +1140,7 @@ function App() {
           {settingsOpen ? (
             <SettingsDialog
               copy={copy}
+              historyLocked={Boolean(busyTask)}
               appCardsJson={appCardsJson}
               appCardsJsonError={appCardsJsonError}
               customToolsJson={customToolsJson}
@@ -960,7 +1158,7 @@ function App() {
               onExportChatHistory={() => {
                 void handleExportChatHistory()
               }}
-              onExportTrajectory={handleExportTrajectory}
+              onExportTrajectory={() => handleExportTrajectory()}
               onExportSettings={handleExportSettings}
               onImportChatHistory={() => {
                 void handleImportChatHistory()
@@ -992,6 +1190,32 @@ function App() {
           ) : null}
         </Suspense>
 
+        {studio && <Suspense fallback={<div className="panel-loading" role="status">{copy.loadingPanel}</div>}>
+          <Studio zh={zh} initial={studio} close={closeStudio}
+            ask={{ zh, screen: device.connected && !device.frameStale ? device.displayedScreenshot : null,
+              onRefresh: device.connected ? device.actions.onCaptureScreen : undefined,
+              refreshing: busyTask?.id === 'capture-screen', busy: Boolean(busyTask), onDraft: appendDraft,
+              client, model: runtimeModel, ready: hasModelConfig }}
+            voice={{ zh, phone: device.taskDeviceKey, getDraft: () => voiceDrafts.get(activeThreadId),
+              onDraftChange: (draft?: VoiceDraft) => {
+                if (draft) voiceDrafts.set(activeThreadId, draft)
+                else voiceDrafts.delete(activeThreadId)
+              }, onDraft: appendDraft, onSend: automationReady && !automations.running && !routes.recording
+              ? (text: string) => { closeStudio(); handleEnterWorkspace(); sendMessage(text) } : undefined }}
+            plans={automations} queue={queue}
+            routes={{ zh, routes, device, runTask, blocked: Boolean(pendingStep || automations.running || queue.items.length),
+              onClose: () => { closeStudio(); dismissSetup(); setWorkspaceTab('phone') } }}
+            models={{ zh, router: modelRouter, modelConfig: runtimeModel }}
+            memory={{ zh, items: memoryItems, enabled: memoryEnabled, onEnable: setMemoryEnabled,
+              onSave: (next: string[]) => {
+                if (!saveMemoryItems(next, undefined, memoryItems)) return false
+                setMemoryItems(next)
+                return true
+              } }}
+            knowledge={{ zh, cards: appCards, onChange: updateAppCardsJson, error: appCardsJsonError }}
+            results={{ zh, thread: ensureSession(), onDraft: appendDraft }}
+          />
+        </Suspense>}
         {sensitiveActionRequest ? (
           <Suspense fallback={null}>
             <SensitiveActionDialog
@@ -1018,6 +1242,20 @@ function App() {
           />
         </Suspense>
 
+        {confirmingPhone && <Suspense fallback={null}>
+          <ConfirmDialog
+            open
+            title={zh ? '确认原手机' : 'Confirm the original phone'}
+            message={zh
+              ? `这条旧记录或导入记录没有设备信息。请确认「${phoneLabel}」是上次执行任务的手机。继续后，任务将绑定到这台手机。`
+              : `This older or imported chat has no phone assignment. Confirm that “${phoneLabel}” is the original phone. Continuing assigns the task to it.`}
+            cancelLabel={copy.cancel}
+            confirmLabel={zh ? '确认并继续' : 'Confirm and continue'}
+            onCancel={() => settlePhone(false)}
+            onConfirm={() => settlePhone(true)}
+          />
+        </Suspense>}
+
         {unrestrictedConfirmOpen ? (
           <Suspense fallback={null}>
             <UnrestrictedModeConfirmDialog
@@ -1028,10 +1266,28 @@ function App() {
           </Suspense>
         ) : null}
 
+        {(routes.recording || routes.playing || automations.running) && <div className="studio-live" role="status">
+          <button type="button" onClick={() => openStudio(automations.running ? 'plans' : 'routes')}>
+            {automations.running ? `${automations.running.title} · ${automations.running.step}/${automations.running.total}`
+              : `${routes.recording ? (zh ? '正在示范' : 'Recording') : routes.paused ? (zh ? '已暂停回放' : 'Paused') : (zh ? '正在回放' : 'Replaying')} · ${routes.stepCount}`}
+          </button>
+          <button type="button" onClick={() => {
+            if (automations.running) automations.stop()
+            else { routes.stop(); openStudio('routes') }
+          }}>{zh ? '停止' : 'Stop'}</button>
+        </div>}
         {error ? (
           <div className="alert" role="alert">
             <AlertTriangle size={18} />
             <span>{error}</span>
+            {error === copy.wrongTaskDevice && (
+              <button type="button" className="alert-device" disabled={Boolean(busyTask)} onClick={() => {
+                if (originalPhone) void device.devices.selectDevice(originalPhone)
+                else openStudio('devices')
+              }}>
+                {originalPhone ? (zh ? '切回原手机' : 'Switch back') : (zh ? '设备管理' : 'Devices')}
+              </button>
+            )}
             <button
               type="button"
               className="alert-dismiss"
@@ -1049,9 +1305,9 @@ function App() {
             busyTask={busyTask}
             deviceConnected={device.connected}
             hasModelConfig={hasModelConfig}
-            onConnectDevice={device.actions.onConnectDevice}
+            onConnectDevice={webUsbAvailable ? device.actions.onConnectDevice : undefined}
             onConfigureModel={handleConfigureModelFromSetup}
-            onEnterWorkspace={handleEnterWorkspace}
+            onTryExample={() => appendDraft(copy.quickStartPrompts[0])}
             onSkipToWorkspace={handleEnterWorkspace}
           />
         ) : (
@@ -1063,6 +1319,7 @@ function App() {
                 aria-current={workspaceTab === 'chat' ? 'page' : undefined}
                 onClick={() => handleSelectWorkspaceTab('chat')}
               >
+                <MessageSquare size={16} aria-hidden="true" />
                 {copy.workspaceTabChat}
               </button>
               <button
@@ -1071,6 +1328,7 @@ function App() {
                 aria-current={workspaceTab === 'phone' ? 'page' : undefined}
                 onClick={() => handleSelectWorkspaceTab('phone')}
               >
+                <Smartphone size={16} aria-hidden="true" />
                 {copy.workspaceTabPhone}
               </button>
             </nav>
@@ -1091,41 +1349,41 @@ function App() {
               }
             >
               <ConversationPanel
+                onVoice={() => openStudio('voice')}
+                onQueue={() => openStudio('queue')}
+                modelLabel={modelConfig.model}
                 activeThreadId={activeThreadId}
                 busyTask={busyTask}
                 conversation={conversation}
                 deviceConnected={device.connected}
+                webUsbSupported={webUsbAvailable}
                 hasModelConfig={hasModelConfig}
                 interactionItems={interactionItems}
+                runId={runId}
+                thread={ensureSession()}
+                supplements={supplements}
+                exchange={exchange}
                 historySidebarOpen={historySidebarOpen}
                 sessionSummary={sessionSummary}
                 onCloseHistorySidebar={() => setHistorySidebarOpen(false)}
                 onConfigureModel={handleConfigureModelFromSetup}
-                onConnectDevice={device.actions.onConnectDevice}
+                onConnectDevice={webUsbAvailable ? device.actions.onConnectDevice : undefined}
                 onDeleteThread={(threadId) => {
                   void deleteHistoryThread(threadId)
                 }}
                 onExecutePendingStep={executePendingStep}
-                onOpenRunLog={() => setRunLogOpen(true)}
+                onOpenRunLog={handleOpenRunLog}
                 onPauseRun={handlePauseRun}
                 onResumeRun={handleResumeRun}
                 runPausing={runPausing}
-                onSelectThread={(threadId) => {
-                  void selectHistoryThread(threadId)
-                }}
+                runStopping={runStopping}
+                loadHistoryMessages={loadHistoryMessages}
+                refreshThreadSummaries={refreshThreadSummaries}
+                onSelectThread={selectHistoryThread}
                 onStartNewChat={startNewChat}
                 onStopRun={handleStopRun}
-                onSubmitChatMessage={(message) => {
-                  if (!device.connected || !hasModelConfig) {
-                    pushToast({
-                      tone: 'warn',
-                      title: device.connected
-                        ? copy.chatPlaceholderNeedsModel
-                        : copy.chatPlaceholderNeedsDevice,
-                    })
-                  }
-                  void submitChatMessage(message)
-                }}
+                onSubmitChatMessage={sendMessage}
+                onResolveExchange={resolveExchange}
                 onToggleHistorySidebar={() => setHistorySidebarOpen((current) => !current)}
                 pendingStep={pendingStep}
                 queuedChatMessageCount={queuedChatMessageCount}
@@ -1138,6 +1396,12 @@ function App() {
 
               <div className="phone-column">
                 <div className="phone-stage-chrome">
+                  <span className="phone-stage-label">
+                    <Smartphone size={18} aria-hidden="true" />
+                    {device.devices.available.length > 1 && device.connected
+                      ? <><span title={phoneLabel}>{device.state.deviceInfo?.name}</span><small>{device.taskDeviceKey?.slice(-6)}</small></>
+                      : !device.connected && device.displayedScreenshot ? copy.savedScreenshot : copy.screenPreview}
+                  </span>
                   {device.connected ||
                   (device.currentApp && device.currentApp !== UNKNOWN_APP_NAME) ? (
                     <div
@@ -1150,7 +1414,7 @@ function App() {
                       </span>
                     </div>
                   ) : (
-                    <div className="phone-stage-idle-label">{copy.workspaceTabPhone}</div>
+                    <span className="phone-stage-idle-label">{copy.deviceNotReadyShort}</span>
                   )}
                   {sessionSummary?.stepNumber ? (
                     <span className="phone-step-chip">
@@ -1164,14 +1428,17 @@ function App() {
                   copy={copy}
                   deviceConnected={device.connected}
                   displayedScreenshot={device.displayedScreenshot}
-                  onConnectDevice={device.actions.onConnectDevice}
-                  onRunInteractiveAction={device.runScreenshotAction}
+                  frameStale={device.frameStale}
+                  onCaptureScreen={device.actions.onCaptureScreen}
+                  onConnectDevice={webUsbAvailable ? device.actions.onConnectDevice : undefined}
+                  onRunInteractiveAction={device.connected ? device.runScreenshotAction : undefined}
                   pendingStep={pendingStep}
                   runningAgent={Boolean(
                     busyTask?.id === 'run-agent' || (device.state?.currentApp != null && pendingStep != null),
                   )}
                 />
                 <DeviceQuickControls
+                  key={device.devices.activeId ?? 'none'}
                   busyTask={busyTask}
                   connected={device.connected}
                   copy={copy}
@@ -1180,6 +1447,7 @@ function App() {
               </div>
             </section>
 
+            <Suspense fallback={<div className="panel-loading" role="status" aria-live="polite">{copy.loadingPanel}</div>}>
             <ConfigSidebar
               deviceActions={{ ...device.actions, onUnrestrictedModeChange: handleUnrestrictedModeChange }}
               deviceOptions={device.options}
@@ -1195,10 +1463,11 @@ function App() {
               onSelectTarget={handleOpenConfigTarget}
               onStreamResponsesChange={setStreamResponses}
               onTestConnection={handleTestModelConnection}
-              onToggleOpen={handleToggleConfigSidebar}
+              onToggleOpen={handleOpenConfig}
               screenBlackoutDuringAutoControl={screenBlackoutDuringAutoControl}
               streamResponses={streamResponses}
             />
+            </Suspense>
 
             {runLogOpen ? (
               <div className="inspect-drawer-root">
@@ -1206,7 +1475,7 @@ function App() {
                   type="button"
                   className="inspect-drawer-backdrop"
                   aria-hidden="true"
-                  onClick={() => setRunLogOpen(false)}
+                  onClick={() => setInspect(null)}
                   tabIndex={-1}
                 />
                 <section
@@ -1219,7 +1488,7 @@ function App() {
                   <div className="inspect-drawer-header">
                     <div>
                       <span className="inspect-drawer-title">{copy.inspect}</span>
-                      {logs[0]?.title ? (
+                      {!inspect.runId && logs[0]?.title ? (
                         <small className="inspect-drawer-subtitle">{logs[0].title}</small>
                       ) : null}
                     </div>
@@ -1228,7 +1497,7 @@ function App() {
                       className="button icon-button icon-button--md"
                       aria-label={copy.closeInspectPanel}
                       title={copy.closeInspectPanel}
-                      onClick={() => setRunLogOpen(false)}
+                      onClick={() => setInspect(null)}
                       ref={runLogCloseButtonRef}
                     >
                       <X size={17} />
@@ -1244,6 +1513,11 @@ function App() {
                     <RunLog
                       logs={logs}
                       onClear={clearLogs}
+                      thread={ensureSession()}
+                      runId={inspect.runId}
+                      sourceStep={inspect.sourceStep}
+                      onExportRun={handleExportTrajectory}
+                      onOpenRunLog={handleOpenRunLog}
                       labels={runLogLabels}
                     />
                   </Suspense>

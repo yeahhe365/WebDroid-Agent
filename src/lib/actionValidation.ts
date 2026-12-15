@@ -11,6 +11,7 @@ import {
 } from './actionCoordinates'
 import { ActionValidationError } from './actionTypes'
 import type {
+  ActionProgress,
   AgentAction,
   ExecutableAtomicAction,
   ScreenSize,
@@ -67,7 +68,11 @@ export function validateAction(
   screen?: ScreenSize,
   options: ActionValidationOptions = {},
 ): AgentAction {
-  return validateActionAtDepth(candidate, screen, 0, options.coordinateMode ?? 'screenshot_pixels')
+  const action = validateActionAtDepth(candidate, screen, 0, options.coordinateMode ?? 'screenshot_pixels')
+  if (!isRecord(candidate) || candidate.progress === undefined) {
+    return action
+  }
+  return { ...action, progress: readProgress(candidate.progress) } as AgentAction
 }
 
 function validateActionAtDepth(
@@ -193,7 +198,15 @@ function validateActionAtDepth(
     }
     case 'wait': {
       const ms = readWaitDurationMs(candidate)
-      return withReason({ action, ms }, candidate)
+      if (!('untilText' in candidate)) {
+        if ('absent' in candidate) {
+          throw new ActionValidationError('wait absent requires untilText.')
+        }
+        return withReason({ action, ms }, candidate)
+      }
+      const untilText = readBoundedText(candidate.untilText, 'untilText', 500)
+      const absent = readOptionalBoolean(candidate, ['absent'])
+      return withReason({ action, ms, untilText, ...(absent === undefined ? {} : { absent }) }, candidate)
     }
     case 'take_over': {
       const message =
@@ -208,12 +221,9 @@ function validateActionAtDepth(
       return withReason({ action, message }, candidate)
     }
     case 'interact': {
-      const message =
-        optionalString(candidate, 'message') ??
-        optionalString(candidate, 'instruction') ??
-        optionalString(candidate, 'content') ??
-        'User interaction required.'
-      return withReason({ action: 'take_over', message }, candidate)
+      const message = readFirstString(candidate, ['message', 'instruction', 'content'])
+      const options = readInteractOptions(candidate.options)
+      return withReason(options ? { action, message, options } : { action, message }, candidate)
     }
     case 'call_api': {
       const instruction =
@@ -275,6 +285,36 @@ function validateActionAtDepth(
     default:
       throw new ActionValidationError(`Unsupported action "${action}".`)
   }
+}
+
+function readBoundedText(value: unknown, field: string, limit: number) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > limit) {
+    throw new ActionValidationError(`${field} must be a non-empty string of at most ${limit} characters.`)
+  }
+  return value.trim()
+}
+
+function readInteractOptions(value: unknown) {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.length > 8) {
+    throw new ActionValidationError('interact options must be an array of at most 8 choices.')
+  }
+  const options = value.map((option) => readBoundedText(option, 'interact option', 160))
+  return options.length ? [...new Set(options)] : undefined
+}
+
+function readProgress(value: unknown): ActionProgress {
+  if (!isRecord(value)) {
+    throw new ActionValidationError('progress must be an object.')
+  }
+  const id = readBoundedText(value.id, 'progress.id', 80)
+  const label = readBoundedText(value.label, 'progress.label', 160)
+  const evidence = value.evidence === undefined ? '' : value.evidence
+  if (typeof evidence !== 'string' || evidence.trim().length > 500) {
+    throw new ActionValidationError('progress.evidence must be a string of at most 500 characters.')
+  }
+  const step = readOptionalPositiveInteger(value, ['step'])
+  return { id, label, evidence: evidence.trim(), ...(step === undefined ? {} : { step }) }
 }
 
 function assertPointWithinScreen(x: number, y: number, screen?: ScreenSize) {
@@ -543,12 +583,12 @@ function readOptionalPositiveInteger(record: Record<string, unknown>, keys: read
       continue
     }
     const value = record[key]
-    if (Number.isInteger(value) && (value as number) > 0) {
+    if (Number.isSafeInteger(value) && (value as number) > 0) {
       return value as number
     }
     if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
       const parsed = Number(value.trim())
-      if (parsed > 0) {
+      if (Number.isSafeInteger(parsed) && parsed > 0) {
         return parsed
       }
     }

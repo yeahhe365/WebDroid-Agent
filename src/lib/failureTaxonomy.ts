@@ -20,6 +20,9 @@ export const FAILURE_CLASSES = [
   'unsupported_action',
   'device_io',
   'device_timeout',
+  'device_not_sent',
+  'checkpoint_failed',
+  'device_write_unknown',
   'loop_guard',
   'aborted',
   'unknown',
@@ -50,6 +53,8 @@ export function classifyThrownFailure(
     return 'aborted'
   }
   if (error instanceof DeviceBackendError) {
+    if (error.writeOutcome === 'unknown') return 'device_write_unknown'
+    if (error.writeOutcome === 'not_sent') return 'device_not_sent'
     return error.kind === 'timeout' ? 'device_timeout' : 'device_io'
   }
   if (error instanceof OpenAiClientError) {
@@ -68,12 +73,28 @@ export const AUTO_RECOVERABLE_FAILURES: ReadonlySet<FailureClass> = new Set([
   'action_stale',
   'device_io',
   'device_timeout',
+  'device_not_sent',
 ])
 
 export function isAutoRecoverableFailureClass(value: FailureClass) {
   return AUTO_RECOVERABLE_FAILURES.has(value)
 }
 
+// A registered command callback records intent before the transport is opened.
+// Only an explicit pre-dispatch failure rules out a possibly applied write.
+const NON_WRITING_TOOLS = new Set([
+  'wait', 'wait_until', 'note', 'view_screenshot', 'take_over', 'interact', 'done',
+])
+
+export function isDeviceWriteOutcomeUnknown(result: Pick<ActionToolResult, 'toolName' | 'success' | 'failureKind'>): boolean {
+  if (result.success) return false
+  if (result.failureKind === 'device_write_unknown') return true
+  if (result.failureKind !== 'device_io' && result.failureKind !== 'device_timeout') return false
+  return !NON_WRITING_TOOLS.has(result.toolName)
+}
+
 export function isAutoRecoverableExecutionFailure(result: ActionToolResult) {
-  return result.failureKind !== undefined && isAutoRecoverableFailureClass(result.failureKind)
+  return result.failureKind !== undefined &&
+    isAutoRecoverableFailureClass(result.failureKind) &&
+    !isDeviceWriteOutcomeUnknown(result)
 }

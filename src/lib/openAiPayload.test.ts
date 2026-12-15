@@ -104,7 +104,7 @@ describe('buildChatCompletionPayload', () => {
       '"action":"take_over","kind":"login|captcha|payment|other"',
     )
     expect(payload.messages[0].content).toContain('use take_over with kind "login" or "captcha"')
-    expect(payload.messages[0].content).not.toContain('"action":"interact"')
+    expect(payload.messages[0].content).toContain('"action":"interact"')
     expect(payload.messages[0].content).not.toContain('"action":"call_api"')
     expect(payload.messages[0].content).not.toContain('Open-AutoGLM')
     expect(payload.messages[0].content).not.toContain('mobilerun')
@@ -614,5 +614,28 @@ describe('buildFinalResponsePayload', () => {
     expect(payload.reasoning_effort).toBeUndefined()
     expect(payload.enable_thinking).toBe(true)
     expect(payload.thinking_budget).toBe(2048)
+  })
+})
+
+describe('tree-only system prompt', () => {
+  it('requires tree-grounded targets and exposes progress and conditional-wait protocols', () => {
+    const payload = buildChatCompletionPayload({
+      model: 'agent-model',
+      task: 'Find the visible setting',
+      screenshotDataUrl: 'data:image/png;base64,abc123',
+      screen: { width: 1080, height: 2400 },
+      treeOnly: true,
+    })
+    const prompt = payload.messages[0].content
+    expect(prompt).toContain('Do not infer details from screenshots or image context')
+    expect(prompt).toContain('use tap_ref with an element ref')
+    expect(prompt).toContain('never invent a ref')
+    expect(prompt).not.toContain('attached screenshot')
+    expect(prompt).not.toContain('"action":"tap"')
+    expect(prompt).toContain('untilText')
+    expect(prompt).toContain('absent:true')
+    expect(prompt).toContain('Use interact or report that the target is not verifiable')
+    expect(prompt).toContain('Reuse the same id to update it')
+    expect(prompt).toContain('empty evidence string')
   })
 })

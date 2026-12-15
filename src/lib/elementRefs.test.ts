@@ -273,7 +273,7 @@ describe('ElementRefStabilizer', () => {
     })
   })
 
-  it('keeps a ref for a node that never reports bounds, and drops it once bounds appear', () => {
+  it('keeps an unplaced node in the table but refuses to resolve it as a tap target', () => {
     const stabilizer = new ElementRefStabilizer()
     const ghost = (index: number): ScreenTreeNode => ({
       index,
@@ -288,11 +288,9 @@ describe('ElementRefStabilizer', () => {
 
     expect(refAt(second, 1)).toBe(refAt(first, 1))
     expect(stabilizer.resolve(refAt(first, 1))).toEqual({
-      status: 'ok',
-      ref: 'e2',
-      node: expect.objectContaining({ index: 1 }),
-      center: { x: 0, y: 0 },
-      relocated: true,
+      status: 'stale',
+      ref: refAt(first, 1),
+      cause: 'bounds_unavailable',
     })
 
     const placed = screenNode(1, [10, 10, 20, 20], {
@@ -303,7 +301,115 @@ describe('ElementRefStabilizer', () => {
     })
     const third = stabilizer.next(dump(rootNode(), placed))
 
+    const resolvedAfterBoundsAppear = new ElementRefStabilizer()
+    const placedFirst = resolvedAfterBoundsAppear.next(dump(rootNode(), placed))
+    expect(resolvedAfterBoundsAppear.resolve(refAt(placedFirst, 1))).toEqual({
+      status: 'ok',
+      ref: 'e2',
+      node: expect.objectContaining({ index: 1 }),
+      center: { x: 15, y: 15 },
+      relocated: false,
+    })
+
     expect(refAt(third, 1)).not.toBe(refAt(first, 1))
+  })
+
+  it('re-resolves a model ref against a fresh dump without mutating its issued refs', () => {
+    const stabilizer = new ElementRefStabilizer()
+    const source = dump(
+      rootNode(),
+      labelledNode(1, 'Wi-Fi', [100, 200, 300, 400], { clickable: true }),
+      labelledNode(2, 'Bluetooth', [500, 200, 700, 400]),
+    )
+    const refs = stabilizer.next(source)
+    const target = refAt(refs, 1)
+    const current = dump(
+      rootNode(),
+      labelledNode(1, 'Wi-Fi', [105, 200, 305, 400], { clickable: true }),
+      labelledNode(2, 'Bluetooth', [500, 200, 700, 400]),
+    )
+
+    expect(stabilizer.resolveAgainst(target, source, refs, current)).toMatchObject({
+      status: 'ok',
+      ref: target,
+      center: { x: 205, y: 300 },
+      relocated: true,
+    })
+    expect(stabilizer.snapshotId).toBe('s1')
+  })
+
+  it('keeps the exact latest source tree and refs available for a direct registry call', () => {
+    const stabilizer = new ElementRefStabilizer()
+    const source = dump(
+      rootNode(),
+      labelledNode(1, 'Wi-Fi', [100, 200, 300, 400], { clickable: true }),
+    )
+    const refs = stabilizer.next(source)
+    const target = refAt(refs, 1)
+    // The caller may reuse or mutate its input after the dump has been captured.
+    source.nodes[1].text = 'Changed after capture'
+    source.nodes[1].bounds!.left = 700
+    const current = dump(
+      rootNode(),
+      labelledNode(1, 'Wi-Fi', [105, 200, 305, 400], { clickable: true }),
+    )
+
+    const { screenTree, screenRefs } = stabilizer.latestSnapshot()!
+    expect(stabilizer.resolveAgainst(target, screenTree, screenRefs, current)).toMatchObject({
+      status: 'ok',
+      ref: target,
+      center: { x: 205, y: 300 },
+      relocated: true,
+    })
+    expect(stabilizer.resolveAgainst(target, source, refs, source)).toMatchObject({
+      status: 'stale',
+      cause: 'ref_retired',
+    })
+    screenRefs.clear()
+    screenTree.nodes[1].bounds!.left = 900
+    expect(stabilizer.latestSnapshot()?.screenRefs.get(1)).toBe(target)
+    expect(stabilizer.latestSnapshot()?.screenTree.nodes[1].bounds?.left).toBe(100)
+  })
+
+  it('rejects a disappeared, ambiguous, moved, disabled, or unplaced target at preflight', () => {
+    const source = dump(
+      rootNode(),
+      labelledNode(1, 'Open', [100, 200, 300, 400], { clickable: true }),
+      labelledNode(2, 'Other', [500, 200, 700, 400]),
+    )
+    const cases: Array<[string, DeviceScreenTree, string]> = [
+      ['disappeared', dump(rootNode(), labelledNode(2, 'Other', [500, 200, 700, 400])), 'ref_retired'],
+      ['ambiguous', dump(rootNode(),
+        labelledNode(1, 'Open', [100, 200, 300, 400], { clickable: true }),
+        labelledNode(3, 'Open', [500, 200, 700, 400], { clickable: true })), 'element_ambiguous'],
+      ['moved', dump(rootNode(),
+        labelledNode(1, 'Open', [400, 700, 600, 900], { clickable: true }),
+        labelledNode(2, 'Other', [500, 200, 700, 400])), 'element_moved'],
+      ['disabled', dump(rootNode(),
+        labelledNode(1, 'Open', [100, 200, 300, 400], { clickable: true, enabled: false }),
+        labelledNode(2, 'Other', [500, 200, 700, 400])), 'element_disabled'],
+      ['unplaced', dump(rootNode(), {
+        index: 1,
+        className: 'android.widget.Button',
+        resourceId: 'com.example:id/open',
+        text: 'Open',
+        packageName: 'com.example.app',
+      }, labelledNode(2, 'Other', [500, 200, 700, 400])), 'bounds_unavailable'],
+      ['other app', dump(
+        rootNode({ packageName: 'com.other.app' }),
+        labelledNode(1, 'Open', [100, 200, 300, 400], {
+          clickable: true,
+          packageName: 'com.other.app',
+        }),
+      ), 'screen_changed'],
+    ]
+
+    for (const [name, current, cause] of cases) {
+      const stabilizer = new ElementRefStabilizer()
+      const refs = stabilizer.next(source)
+      expect(stabilizer.resolveAgainst(refAt(refs, 1), source, refs, current), name)
+        .toMatchObject({ status: 'stale', cause })
+    }
   })
 
   it('never reuses a ref after retirement', () => {

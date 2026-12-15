@@ -95,6 +95,19 @@ describe('convertChatPayloadToResponses', () => {
 })
 
 describe('extractResponsesText', () => {
+  it.each(['cancelled', 'failed', 'incomplete', 'in_progress'])('rejects stale output for a %s response', status => {
+    expect(() => extractResponsesText({ status, output_text: 'stale' })).toThrow(/Model response/)
+  })
+
+  it('uses the completed output once even when some deltas were missing', async () => {
+    const response = new Response([
+      'data: {"type":"response.created","response":{"status":"in_progress"}}', '',
+      'data: {"type":"response.output_text.delta","delta":"part"}', '',
+      'data: {"type":"response.completed","response":{"status":"completed","output_text":"full answer"}}', '', '',
+    ].join('\n'))
+    await expect(readStreamingResponsesText(response)).resolves.toBe('full answer')
+  })
+
   it('prefers output_text and falls back to message output parts', () => {
     expect(
       extractResponsesText({

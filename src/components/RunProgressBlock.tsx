@@ -6,9 +6,10 @@ import {
   XCircle,
 } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
-import type { AgentTurn } from '../lib/agentThread'
+import type { AgentThread, AgentTurn } from '../lib/agentThread'
 import type { AppCopy } from '../lib/appCopy'
 import { turnNarrative } from '../lib/chatRun'
+import { RunEvidence } from './RunEvidence'
 import { getActionDisplay } from './actionDisplay'
 import { useAppCopy } from './AppContext'
 
@@ -17,14 +18,16 @@ import { useAppCopy } from './AppContext'
  * short (paused, stopped, waiting on the user); it must not wear the green check
  * that means "done". Without it the block falls back to the last step's status.
  */
-export type RunProgressOutcome = 'failed' | 'unfinished'
+export type RunProgressOutcome = 'failed' | 'unfinished' | 'success'
 
 type RunProgressBlockProps = {
   active: boolean
   finishedAt?: number
-  onOpenRunLog: () => void
+  onOpenRunLog: (runId?: string, sourceStep?: number) => void
   outcome?: RunProgressOutcome
+  runId?: string
   startedAt?: number
+  thread?: AgentThread | null
   turns: AgentTurn[]
 }
 
@@ -37,12 +40,15 @@ export function RunProgressBlock({
   finishedAt,
   onOpenRunLog,
   outcome,
+  runId: suppliedRunId,
   startedAt,
+  thread,
   turns,
 }: RunProgressBlockProps) {
   const copy = useAppCopy()
   const firstTurn = turns[0]
-  const latestTurn = turns[turns.length - 1]
+  const latestTurn = turns.at(-1)
+  const runId = suppliedRunId ?? latestTurn?.runId
   const start = startedAt ?? (firstTurn ? firstTurn.createdAt - firstTurn.timing.totalMs : undefined)
   const end = finishedAt ??
     (latestTurn?.completedAt ?? (latestTurn ? latestTurn.createdAt + latestTurn.timing.totalMs : undefined))
@@ -60,16 +66,25 @@ export function RunProgressBlock({
       : copy.runProgressThinking
     : copy.runProgressWorking
   const finalTone: 'failed' | 'unfinished' | 'success' =
-    outcome ?? (latestTurn?.status === 'failed' ? 'failed' : 'success')
+    outcome ?? (latestTurn?.status === 'failed'
+      ? 'failed'
+      : !latestTurn || latestTurn.review?.verified === false ||
+          latestTurn.status === 'awaiting_review' || latestTurn?.status === 'awaiting_takeover' ||
+          (latestTurn?.status === 'planned' && !latestTurn.completedAt)
+        ? 'unfinished'
+        : 'success')
+  const outcomeLabel = finalTone === 'failed' ? copy.sessionStatusError
+    : finalTone === 'unfinished' ? copy.runUnfinished : copy.sessionStatusDone
+  const hasRunContent = turns.length > 0 || Boolean(runId)
 
-  if (turns.length === 0) {
+  if (!hasRunContent) {
     return null
   }
 
   return (
     <section
       className={`run-progress-block ${active ? 'is-active' : 'is-complete'}`}
-      aria-label={active ? copy.sessionStatusRunning : copy.sessionStatusDone}
+      aria-label={active ? copy.sessionStatusRunning : outcomeLabel}
     >
       {active ? (
         <div className="run-progress-live-head">
@@ -91,21 +106,20 @@ export function RunProgressBlock({
             ) : (
               <CheckCircle2 size={15} />
             )}
+            {outcomeLabel}
           </span>
-          <span>{copy.runStepsText(turns.length)}</span>
-          <span aria-hidden="true">·</span>
-          <span>{copy.runDurationText(elapsed)}</span>
-          {tokenCount > 0 ? (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>{copy.runTokensText(tokenCount)}</span>
-            </>
-          ) : null}
-          <button type="button" className="run-progress-link" onClick={onOpenRunLog}>
+          <span className="run-progress-stats">
+            <span>{copy.runStepsText(turns.length)}</span>
+            <span>{copy.runDurationText(elapsed)}</span>
+            {tokenCount > 0 && <span>{copy.runTokensText(tokenCount)}</span>}
+          </span>
+          <button type="button" className="run-progress-link" onClick={() => onOpenRunLog(runId)}>
             {copy.runViewProcess}
           </button>
         </div>
       )}
+
+      <RunEvidence turns={turns} thread={thread} runId={runId} onOpenRunLog={onOpenRunLog} />
 
       {active && hiddenCount > 0 ? (
         <p className="run-progress-earlier">{copy.runEarlierSteps(hiddenCount)}</p>
@@ -125,7 +139,7 @@ export function RunProgressBlock({
       ) : null}
 
       {active ? (
-        <button type="button" className="run-progress-link run-progress-live-link" onClick={onOpenRunLog}>
+        <button type="button" className="run-progress-link run-progress-live-link" onClick={() => onOpenRunLog(runId)}>
           {copy.runViewProcess}
         </button>
       ) : null}
@@ -177,6 +191,7 @@ function RunProgressStep({
         aria-expanded={open}
         aria-controls={open ? detailId : undefined}
         aria-label={`${copy.step} ${turn.index}: ${actionDisplay.label}`}
+        aria-describedby={`${detailId}-status`}
         aria-current={current ? 'step' : undefined}
         onClick={() => setOpen((value) => !value)}
       >
@@ -187,7 +202,7 @@ function RunProgressStep({
             <span className="run-progress-step-narrative">{narrative}</span>
           ) : null}
         </span>
-        <span className="run-progress-step-status">{status}</span>
+        <span id={`${detailId}-status`} className="run-progress-step-status">{status}</span>
         <span className="run-progress-step-time">
           {formatStepTiming(turn.timing.totalMs, copy)}
         </span>

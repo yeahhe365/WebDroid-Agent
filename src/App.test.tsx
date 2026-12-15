@@ -1,19 +1,28 @@
 // @vitest-environment jsdom
 /// <reference types="node" />
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { DeviceBackendError } from './adapters/deviceTypes'
-import { createAgentThread, startThreadTurn } from './lib/agentThread'
+// Keep the interaction test's first model request independent of the time
+// Vitest takes to transform the lazily loaded agent on a cold run.
+import './lib/agent'
+import { createAgentThread, recordThreadStatus, recordThreadUserMessage, startThreadTurn } from './lib/agentThread'
+import { beginThreadRun } from './lib/taskRuns'
+import { ThreadConflictError } from './lib/threadStore'
+import { APP_COPY } from './lib/appCopy'
 import * as fileExport from './lib/fileExport'
+import * as modelClient from './lib/openAiClient'
+import type { OpenAiClient } from './lib/openAiTypes'
 import type { TrajectoryArtifact } from './lib/trajectory'
 
 const backendMock = vi.hoisted(() => ({
   connect: vi.fn(),
   disconnect: vi.fn(),
   screenshot: vi.fn(),
+  getScreenTree: vi.fn(),
   getDeviceState: vi.fn(),
   getInputMethods: vi.fn(),
   getInstalledApps: vi.fn(),
@@ -25,6 +34,8 @@ const backendMock = vi.hoisted(() => ({
   setPreferAdbKeyboard: vi.fn(),
   setTimingConfig: vi.fn(),
 }))
+
+const webUsbMock = vi.hoisted(() => ({ supported: true }))
 
 const threadStoreMock = vi.hoisted(() => {
   const store = {
@@ -61,7 +72,12 @@ vi.mock('./adapters/webAdbBackend', () => ({
   isWebUsbSupported: () => true,
 }))
 
-vi.mock('./lib/threadStore', () => ({
+vi.mock('./adapters/webUsbSupport', () => ({
+  isWebUsbSupported: () => webUsbMock.supported,
+}))
+
+vi.mock('./lib/threadStore', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./lib/threadStore')>(),
   createIndexedDbThreadStore: threadStoreMock.createIndexedDbThreadStore,
   createSettingsSnapshot: threadStoreMock.createSettingsSnapshot,
 }))
@@ -196,6 +212,7 @@ function selectSettingsTab(settingsDialog: HTMLElement, name: RegExp) {
 describe('App', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    webUsbMock.supported = true
 
     const values = new Map<string, string>()
     const storage = {
@@ -287,15 +304,17 @@ describe('App', () => {
     localStorage.clear()
   })
 
-  it('renders the WebDroid Agent logo in the topbar', () => {
+  it('uses the same vector logo in the topbar and empty chat', () => {
     render(<App />)
 
     const logo = screen.getByRole('img', { name: /webdroid agent logo/i })
 
-    expect(logo.getAttribute('src')).toBe('/webdroid-agent-logo-128.png')
+    expect(logo.getAttribute('src')).toBe('/webdroid-agent-logo.svg')
+    expect(document.querySelector('.chat-empty-icon')?.getAttribute('src')).toBe(logo.getAttribute('src'))
   })
 
   it('opens and closes the tutorial panel from the topbar', async () => {
+    await import('./components/TutorialPanel')
     render(<App />)
 
     const tutorialButton = screen.getByRole('button', { name: /open tutorial/i })
@@ -388,6 +407,8 @@ describe('App', () => {
   })
 
   it('clears run log entries from the inspect drawer', async () => {
+    // A cold Vite transform can outlast the interaction query on a busy host.
+    await import('./components/RunLog')
     render(<App />)
 
     fireEvent.click(screen.getByRole('button', { name: /new chat/i }))
@@ -530,6 +551,91 @@ describe('App', () => {
     expect(screen.getAllByText('No run to export yet.').length).toBeGreaterThan(0)
   })
 
+  it('opens the source run, exports its recorded model and keeps global inspect and export separate', async () => {
+    const download = vi.spyOn(fileExport, 'downloadJsonFile').mockImplementation(() => {})
+    const thread = createAgentThread('Check the weather', { now: 100 })
+    const addStep = (index: number, now: number) => startThreadTurn(thread, {
+      index,
+      now,
+      task: thread.task,
+      deviceSnapshot: { currentApp: 'Weather', deviceState: { app: 'Weather' } },
+      promptContext: '',
+      modelOutput: '{"action":"wait","ms":1}',
+      action: { action: 'wait', ms: 1 },
+      executionAction: { action: 'wait', ms: 1 },
+      preview: `Observation ${index}`,
+      timing: { captureMs: 1, currentAppMs: 2, modelMs: 3, parseMs: 4, totalMs: 10 },
+      status: 'executed',
+    })
+    beginThreadRun(thread, { runId: 'original', modelConfig: { model: 'first-model' }, now: 110 })
+    const first = addStep(1, 120)
+    recordThreadStatus(thread, 'paused', 'Paused', { now: 130 })
+    beginThreadRun(thread, { runId: 'resumed', modelConfig: { model: 'second-model' }, now: 140 })
+    addStep(2, 150).progress = [{ id: 'city', label: 'City', source: { step: 1, kind: 'screen' } }]
+    recordThreadStatus(thread, 'done', 'Read weather', { now: 160 })
+    recordThreadUserMessage(thread, 'Read the battery level', { now: 170 })
+    beginThreadRun(thread, { runId: 'latest', modelConfig: { model: 'last-model' }, now: 180 })
+    // A failed initial request can leave the latest run without a step.
+    recordThreadStatus(thread, 'error', 'Offline', { now: 190 })
+    threadStoreMock.store.loadLatest.mockResolvedValue(thread)
+    render(<App />)
+
+    const conversation = screen.getByLabelText('Conversation')
+    fireEvent.click(await within(conversation).findByRole('button', { name: /open source step.*step 1/i }))
+    const drawer = await screen.findByRole('dialog', { name: 'Inspect' })
+    expect(await within(drawer).findByText('first-model')).toBeTruthy()
+    expect(within(drawer).queryByText('second-model')).toBeNull()
+    expect(drawer.querySelector('[aria-current="location"]')?.textContent).toContain('Observation 1')
+    expect(drawer.querySelector('.inspect-drawer-subtitle')).toBeNull()
+    fireEvent.click(within(drawer).getByRole('button', { name: /export this run/i }))
+    const artifact = download.mock.calls[0][1] as TrajectoryArtifact
+    expect(artifact.run).toMatchObject({
+      runId: 'original', task: 'Check the weather', status: 'paused', stepTurnIds: [first.id],
+    })
+    expect(artifact.model.model).toBe('first-model')
+    fireEvent.click(within(drawer).getByRole('button', { name: /close inspect panel/i }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    const settings = await screen.findByRole('dialog', { name: /settings/i })
+    selectSettingsTab(settings, /data management/i)
+    fireEvent.click(within(settings).getByRole('button', { name: /export trajectory/i }))
+    const latest = download.mock.calls[1][1] as TrajectoryArtifact
+    expect(latest.run).toMatchObject({ runId: 'latest', task: 'Read the battery level', status: 'error' })
+    expect(latest.model.model).toBe('last-model')
+    expect(latest.steps).toEqual([])
+    fireEvent.click(within(settings).getByRole('button', { name: /close settings/i }))
+
+    fireEvent.click(within(conversation).getAllByRole('button', { name: 'View process' })[1])
+    const resumed = await screen.findByRole('dialog', { name: 'Inspect' })
+    expect(await within(resumed).findByText('second-model')).toBeTruthy()
+    expect(resumed.querySelector('[aria-current="location"]')).toBeNull()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await openInspectDrawer()
+    const globalLog = screen.getByRole('dialog', { name: 'Inspect' })
+    expect(within(globalLog).getByRole('button', { name: 'Clear' })).toBeTruthy()
+    expect(within(globalLog).queryByRole('button', { name: /export this run/i })).toBeNull()
+  })
+
+  it('only prefers the UI tree after opting in and restores the choice on reload', () => {
+    const openPreference = () => {
+      expandConfigurationPanel()
+      fireEvent.click(screen.getByText('Model settings'))
+      return screen.getByRole('checkbox', { name: /prefer the android ui tree/i }) as HTMLInputElement
+    }
+    const first = render(<App />)
+    const preference = openPreference()
+    expect(preference.checked).toBe(false)
+    fireEvent.click(preference)
+    first.unmount()
+    const second = render(<App />)
+    const restored = openPreference()
+    expect(restored.checked).toBe(true)
+    fireEvent.click(restored)
+    second.unmount()
+    render(<App />)
+    expect(openPreference().checked).toBe(false)
+  })
+
   it('renders advanced optimization controls', () => {
     render(<App />)
     expandConfigurationPanel()
@@ -659,6 +765,102 @@ describe('App', () => {
 
     expect(document.querySelector('.workspace')).toBeTruthy()
     expect(localStorage.setItem).toHaveBeenCalledWith('webdroid-setup-dismissed', '1')
+  })
+
+  it('fills a setup sample into the chat draft without connecting or sending anything', async () => {
+    localStorage.clear()
+    render(<App />)
+
+    const copy = APP_COPY['en-US']
+    fireEvent.click(screen.getByRole('button', { name: /fill sample/i }))
+
+    expect(await screen.findByRole('textbox', { name: copy.chatMessage })).toHaveProperty(
+      'value', copy.quickStartPrompts[0],
+    )
+    expect(document.querySelector('.setup-home')).toBeNull()
+    expect(backendMock.connect).not.toHaveBeenCalled()
+    expect(backendMock.execute).not.toHaveBeenCalled()
+  })
+
+  it('keeps a new draft in place when the previous chat finishes loading late', async () => {
+    const saved = createAgentThread('Earlier chat', { id: 'saved', now: 100 })
+    let finishLoading!: (thread: typeof saved) => void
+    threadStoreMock.store.loadLatest.mockReturnValueOnce(new Promise((resolve) => { finishLoading = resolve }))
+    render(<App />)
+    const composer = screen.getByRole('textbox', { name: 'Chat message' })
+    fireEvent.change(composer, { target: { value: 'New draft' } })
+    await act(async () => { finishLoading(saved) })
+    expect(composer).toHaveProperty('value', 'New draft')
+    expect(screen.queryByText('Earlier chat')).toBeNull()
+    expect(threadStoreMock.store.list).toHaveBeenCalled()
+  })
+
+  it('restores a refused submission alongside new input without a false saving notice', async () => {
+    let fail!: () => void
+    threadStoreMock.store.save.mockReturnValueOnce(new Promise((_, reject) => { fail = () => reject(new Error('Quota')) }))
+    render(<App />)
+    const composer = screen.getByRole('textbox', { name: 'Chat message' })
+    fireEvent.change(composer, { target: { value: 'First request' } })
+    fireEvent.click(screen.getByRole('button', { name: /send/i }))
+    fireEvent.change(composer, { target: { value: 'New draft' } })
+    expect(screen.queryByText(/Saved to chat only/)).toBeNull()
+    await act(async () => fail())
+    expect(composer).toHaveProperty('value', 'New draft\nFirst request')
+    expect(within(screen.getByLabelText('Conversation')).queryByText('First request')).toBeNull()
+    expect(screen.queryByText(/Saved to chat only/)).toBeNull()
+    expect(threadStoreMock.store.save).toHaveBeenCalledOnce()
+  })
+
+  it.each(['changed', 'deleted'])('recovers queued text as a draft after another tab %s the chat', async conflict => {
+    let finish!: (value: string) => void
+    let refuse!: () => void
+    const completeAction = vi.fn<OpenAiClient['completeAction']>()
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValue('{"action":"done","summary":"Done"}')
+    vi.spyOn(modelClient, 'createOpenAiClient').mockReturnValue({ completeAction })
+    localStorage.setItem('webdroid-agent-settings', JSON.stringify({
+      modelConfig: { apiKey: 'test', baseUrl: 'https://model.example/v1', model: 'test-model' },
+    }))
+    threadStoreMock.store.save.mockImplementation(async thread => {
+      if (thread.task === 'Next') return new Promise<void>((_, reject) => {
+        refuse = () => reject(new ThreadConflictError())
+      })
+    })
+    if (conflict === 'changed') {
+      threadStoreMock.store.load.mockImplementation(async id => createAgentThread('Updated elsewhere', { id }))
+    }
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Connect phone' }))
+    await screen.findByAltText('Android screenshot')
+    const composer = screen.getByRole('textbox', { name: 'Chat message' })
+    const send = (value: string) => {
+      fireEvent.change(composer, { target: { value } })
+      fireEvent.keyDown(composer, { key: 'Enter' })
+    }
+    send('First')
+    await waitFor(() => expect(completeAction).toHaveBeenCalledOnce())
+    send('Next')
+    send('Later')
+    finish('{"action":"done","summary":"Done"}')
+    await waitFor(() => expect(refuse).toBeTypeOf('function'))
+    if (conflict === 'changed') fireEvent.change(composer, { target: { value: 'New draft' } })
+    await act(async () => refuse())
+    const expected = conflict === 'changed' ? 'New draft\nNext\nLater' : 'Next\nLater'
+    expect(screen.getByRole('textbox', { name: 'Chat message' })).toHaveProperty('value', expected)
+    expect(screen.queryByText(/\d+ queued/)).toBeNull()
+    expect(completeAction).toHaveBeenCalledOnce()
+    expect(backendMock.execute).not.toHaveBeenCalled()
+  })
+
+  it('keeps the unsent chat draft through a visit to the setup wizard', () => {
+    render(<App />)
+    const draft = 'Find the cheapest train tomorrow'
+    fireEvent.change(screen.getByRole('textbox', { name: 'Chat message' }), { target: { value: draft } })
+    fireEvent.click(document.querySelector('.brand-setup-link')!)
+    expect(document.querySelector('.workspace')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /skip to workspace/i }))
+    expect(screen.getByRole('textbox', { name: 'Chat message' })).toHaveProperty('value', draft)
+    expect(backendMock.execute).not.toHaveBeenCalled()
   })
 
   it('expands model settings when opened from the setup card', async () => {
@@ -1164,6 +1366,21 @@ describe('App', () => {
     expect(inspectToggle().getAttribute('aria-expanded')).toBe('false')
   })
 
+  it('keeps device connection actions unavailable when the browser lacks WebUSB', async () => {
+    webUsbMock.supported = false
+    localStorage.setItem('webdroid-setup-dismissed', '0')
+    render(<App />)
+
+    expect(screen.getByText(/does not support WebUSB|不支持 WebUSB/i)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /skip to workspace/i }))
+    expect(screen.getByText(/does not support WebUSB|不支持 WebUSB/i)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /connect phone|连接手机/i })).toBeNull()
+
+    expandConfigurationPanel()
+    const config = await screen.findByRole('dialog', { name: /device & model/i })
+    expect(within(config).getByRole('button', { name: /^connect$|^连接$/i })).toHaveProperty('disabled', true)
+  })
+
   it('opens settings with repository stats from the top right', async () => {
     render(<App />)
 
@@ -1215,6 +1432,51 @@ describe('App', () => {
     expect(cacheMeter.getAttribute('max')).toBe(String(64 * 1024 * 1024))
   })
 
+  it('filters tools in both languages and only opens a unique match on explicit Enter', async () => {
+    await import('./components/Studio')
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Tools' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Tools' })
+    const input = within(dialog).getByRole('searchbox')
+    fireEvent.change(input, { target: { value: 'no-match' } })
+    expect(within(dialog).getByRole('status').textContent).toContain('No tools found')
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(dialog.querySelectorAll('[data-tool]')).toHaveLength(13)
+    fireEvent.change(input, { target: { value: '  Task ' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(dialog.getAttribute('data-page')).toBe('home')
+    fireEvent.change(input, { target: { value: '语音' } })
+    expect(dialog.querySelectorAll('[data-tool]')).toHaveLength(1)
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    expect(dialog.getAttribute('data-page')).toBe('home')
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(dialog.getAttribute('data-page')).toBe('voice')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Tools' }))
+    expect(within(dialog).getByRole('searchbox')).toHaveProperty('value', '语音')
+    expect(backendMock.execute).not.toHaveBeenCalled()
+  })
+
+  it('opens all tool categories and returns a reviewed voice request to the draft', async () => {
+    await import('./components/Studio')
+    render(<App />)
+    const button = screen.getByRole('button', { name: 'Tools' })
+    button.focus()
+    fireEvent.click(button)
+    const dialog = await screen.findByRole('dialog', { name: 'Tools' })
+    expect([...dialog.querySelectorAll('[data-tool]')].map(el => el.getAttribute('data-tool'))).toEqual([
+      'routes', 'plans', 'queue', 'ask', 'voice', 'devices', 'results', 'replay', 'skills',
+      'memory', 'knowledge', 'models', 'usage',
+    ])
+    fireEvent.click(within(dialog).getByRole('button', { name: /Voice control/ }))
+    const field = within(dialog).getByRole('textbox', { name: 'Request' })
+    fireEvent.change(field, { target: { value: 'Show available storage' } })
+    expect((within(dialog).getByRole('button', { name: 'Confirm and send' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Append to draft' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(await screen.findByDisplayValue('Show available storage')).toBeTruthy()
+    expect(backendMock.execute).not.toHaveBeenCalled()
+  })
+
   it('allows large max steps before displaying and persisting settings', async () => {
     render(<App />)
 
@@ -1256,7 +1518,7 @@ describe('App', () => {
     fireEvent.click(taskNotificationsToggle)
 
     await waitFor(() => expect(requestPermission).toHaveBeenCalledTimes(1))
-    expect(taskNotificationsToggle.checked).toBe(true)
+    await waitFor(() => expect(taskNotificationsToggle.checked).toBe(true))
     await waitFor(() =>
       expect(localStorage.setItem).toHaveBeenLastCalledWith(
         'webdroid-agent-settings',
@@ -1497,7 +1759,7 @@ describe('App', () => {
     expect(await within(conversation).findByText('Resume Wi-Fi settings')).toBeTruthy()
     await waitFor(() => expect(threadStoreMock.store.loadLatest).toHaveBeenCalledTimes(1))
 
-    fireEvent.click(screen.getByRole('button', { name: /settings/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
     const languageSelect = await screen.findByLabelText(/language/i)
     fireEvent.change(languageSelect, { target: { value: 'zh-CN' } })
 
@@ -1518,6 +1780,74 @@ describe('App', () => {
     await connectDeviceFromPanel(/^连接$/i)
 
     expect(await screen.findByRole('button', { name: '打开截图：Android 截图' })).toBeTruthy()
+  })
+
+  it('never sends a valid-looking device action from a truncated model stream', async () => {
+    localStorage.setItem('webdroid-agent-settings', JSON.stringify({
+      modelConfig: { apiKey: 'test', baseUrl: 'https://model.example/v1', model: 'test-model' },
+      streamResponses: true,
+    }))
+    const packet = { choices: [{ delta: { content: JSON.stringify({ action: 'home' }) } }] }
+    const modelRequest = vi.fn(async () => new Response(`data: ${JSON.stringify(packet)}\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    }))
+    vi.mocked(globalThis.fetch).mockImplementation(modelRequest)
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Connect phone' }))
+    await screen.findByAltText('Android screenshot')
+    const composer = screen.getByRole('textbox', { name: 'Chat message' })
+    fireEvent.change(composer, { target: { value: 'Go home' } })
+    fireEvent.keyDown(composer, { key: 'Enter' })
+    await waitFor(() => expect(modelRequest).toHaveBeenCalledTimes(1))
+    expect(await screen.findAllByText(/stream ended before completion/i)).not.toHaveLength(0)
+    expect(backendMock.execute).not.toHaveBeenCalled()
+    expect(modelRequest).toHaveBeenCalledTimes(1)
+  })
+
+  it('delivers a supplement to the active run and keeps the next task separate from the answer', async () => {
+    let finishPlanning!: (output: string) => void
+    const completeAction = vi.fn<OpenAiClient['completeAction']>()
+      .mockImplementationOnce(() => new Promise((resolve) => { finishPlanning = resolve }))
+      .mockResolvedValueOnce(JSON.stringify({
+        action: 'interact', message: 'Which train?', options: ['Morning', 'Evening'],
+      }))
+      .mockResolvedValueOnce(JSON.stringify({ action: 'take_over', message: 'Choose a seat on the phone.' }))
+    vi.spyOn(modelClient, 'createOpenAiClient').mockReturnValue({ completeAction })
+    localStorage.setItem('webdroid-agent-settings', JSON.stringify({
+      modelConfig: { apiKey: 'test', baseUrl: 'https://model.example/v1', model: 'test-model' },
+    }))
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Connect phone' }))
+    await screen.findByAltText('Android screenshot')
+    const composer = screen.getByRole('textbox', { name: 'Chat message' })
+    const send = (value: string) => {
+      fireEvent.change(composer, { target: { value } })
+      fireEvent.keyDown(composer, { key: 'Enter' })
+    }
+    send('Look up train options')
+    await waitFor(() => expect(completeAction).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Supplement this run' }))
+    send('Only direct trains')
+    const supplements = screen.getByRole('region', { name: 'Add to the current task' })
+    expect(within(supplements).getByText('Received')).toBeTruthy()
+    finishPlanning('{"action":"home"}')
+    const answer = await screen.findByRole('textbox', { name: 'Your answer' })
+    expect(within(supplements).getByText('Applied from step 2')).toBeTruthy()
+    expect(completeAction.mock.calls[1][0].promptContext).toContain('Only direct trains')
+    expect(backendMock.execute).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Morning' }))
+    expect(answer).toHaveProperty('value', 'Morning')
+    send('Check the battery')
+    expect(screen.getByText('1 queued')).toBeTruthy()
+    expect(completeAction).toHaveBeenCalledTimes(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    expect(await screen.findByRole('button', { name: 'Handled' })).toBeTruthy()
+    expect(completeAction).toHaveBeenCalledTimes(3)
+    expect(completeAction.mock.calls[2][0].promptContext).toContain('Morning')
+    expect(completeAction.mock.calls[2][0].promptContext).not.toContain('Check the battery')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel request' }))
+    expect(screen.queryByText('1 queued')).toBeNull()
   })
 
   it('keeps follow-up user messages in a continuous chat transcript', () => {
@@ -1652,6 +1982,49 @@ describe('App', () => {
     await waitFor(() => expect(threadStoreMock.store.delete).toHaveBeenCalledWith('thread-older'))
   })
 
+  it('closes the history modal before switching to the phone workspace tab', async () => {
+    const latestThread = createAgentThread('Latest task', { id: 'thread-latest', now: 2000 })
+    threadStoreMock.store.loadLatest.mockResolvedValue(latestThread)
+    threadStoreMock.store.list.mockResolvedValue([{
+      id: latestThread.id,
+      title: latestThread.title,
+      task: latestThread.task,
+      status: latestThread.status,
+      createdAt: latestThread.createdAt,
+      updatedAt: latestThread.updatedAt,
+    }])
+    render(<App />)
+
+    fireEvent.click(screen.getByRole('button', { name: /open history sidebar/i }))
+    expect(await screen.findByRole('complementary', { name: /history/i })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /^screen$|^屏幕$/i }))
+
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: /history/i })).toBeNull())
+    expect(screen.getByRole('button', { name: /^screen$|^屏幕$/i }).getAttribute('aria-current')).toBe('page')
+  })
+
+  it('returns focus to the composer after starting a chat from history', async () => {
+    const latestThread = createAgentThread('Latest task', { id: 'thread-latest', now: 2000 })
+    threadStoreMock.store.loadLatest.mockResolvedValue(latestThread)
+    threadStoreMock.store.list.mockResolvedValue([{
+      id: latestThread.id,
+      title: latestThread.title,
+      task: latestThread.task,
+      status: latestThread.status,
+      createdAt: latestThread.createdAt,
+      updatedAt: latestThread.updatedAt,
+    }])
+    render(<App />)
+
+    fireEvent.click(screen.getByRole('button', { name: /open history sidebar/i }))
+    const history = await screen.findByRole('complementary', { name: /history/i })
+    fireEvent.click(within(history).getByRole('button', { name: /new chat/i }))
+
+    const composer = await screen.findByRole('textbox', { name: /chat message|聊天消息/i })
+    await waitFor(() => expect(document.activeElement).toBe(composer))
+    expect(screen.queryByRole('complementary', { name: /history/i })).toBeNull()
+  })
+
   it('clears saved chat history from settings and resets the active conversation', async () => {
     const latestThread = createAgentThread('Latest task', {
       id: 'thread-latest',
@@ -1703,11 +2076,26 @@ describe('App', () => {
     expect(screen.getAllByText('Chat history cleared').length).toBeGreaterThan(0)
   })
 
-  it('does not expose task template controls in the chat flow', () => {
+  it('saves a message as a template and inserts the filled text into the draft without sending', async () => {
+    const thread = createAgentThread('Check trains on {{date}} and return on {{date}}')
+    threadStoreMock.store.loadLatest.mockResolvedValue(thread)
     render(<App />)
 
-    expect(screen.queryByLabelText(/task template/i)).toBeNull()
-    expect(screen.queryByText(/choose a template/i)).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: /save message as template/i }))
+    const editor = await screen.findByRole('dialog', { name: 'Templates' })
+    expect(within(editor).getByLabelText('Task template')).toHaveProperty('value', thread.task)
+    fireEvent.change(within(editor).getByLabelText('Template name'), { target: { value: 'Round trip' } })
+    fireEvent.click(within(editor).getByRole('button', { name: 'Save template' }))
+    fireEvent.click(within(editor).getByRole('button', { name: 'Close templates' }))
+
+    const composer = screen.getByRole('textbox', { name: 'Chat message' })
+    fireEvent.change(composer, { target: { value: 'Direct trains only.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Templates' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Use template Round trip' }))
+    fireEvent.change(screen.getByLabelText('date'), { target: { value: 'Friday' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Use in draft' }))
+    expect(composer).toHaveProperty('value', 'Direct trains only.\nCheck trains on Friday and return on Friday')
+    expect(threadStoreMock.store.save).not.toHaveBeenCalled()
   })
 
   it('captures and displays a screenshot immediately after connecting', async () => {
@@ -1732,6 +2120,9 @@ describe('App', () => {
     await waitFor(() => expect(screen.getAllByText('camera offline').length).toBeGreaterThan(0))
     await settleAsyncWork()
     expect(backendMock.getInstalledApps).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh screen' }))
+    expect(await screen.findByLabelText('Screenshot interaction layer')).toBeTruthy()
+    expect(backendMock.connect).toHaveBeenCalledTimes(1)
   })
 
   it('runs device doctor checks from the homepage tools section', async () => {
@@ -1823,6 +2214,22 @@ describe('App', () => {
       expectScreenshotSource(next, 'data:image/png;base64,after')
       expect(next.getAttribute('src')).not.toBe(beforeSrc)
     })
+  })
+
+  it('offers a fresh read instead of letting the user tap on a stale preview after a failed refresh', async () => {
+    render(<App />)
+    await connectDeviceFromPanel()
+    await screen.findByLabelText('Screenshot interaction layer')
+    backendMock.screenshot.mockRejectedValueOnce(new Error('capture failed'))
+    const quickControls = document.querySelector('.device-quick-controls') as HTMLElement
+    fireEvent.click(within(quickControls).getByRole('button', { name: /^back$/i }))
+    const refresh = await screen.findByRole('button', { name: 'Refresh screen' })
+    expect(screen.queryByLabelText('Screenshot interaction layer')).toBeNull()
+    expect(screen.getByText('Refresh the screen to enable taps and swipes.')).toBeTruthy()
+    fireEvent.click(refresh)
+    expect(await screen.findByLabelText('Screenshot interaction layer')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Refresh screen' })).toBeNull()
+    expect(backendMock.execute).toHaveBeenCalledTimes(1)
   })
 
   it('runs tap actions generated by clicking the live screenshot', async () => {
@@ -2001,12 +2408,17 @@ describe('App', () => {
 
   it('uses a wrapped mobile topbar instead of absolutely positioned controls', () => {
     const mobileBreakpoint = readMediaBlock(responsiveCss, 'max-width: 620px')
+    const narrowBreakpoint = readMediaBlock(responsiveCss, 'max-width: 420px')
+    const smallestBreakpoint = readMediaBlock(responsiveCss, 'max-width: 339px')
 
     expect(mobileBreakpoint).toMatch(/\.topbar\s*\{[\s\S]*grid-template-areas:/)
     expect(mobileBreakpoint).toMatch(/\.topbar-brand\s*\{[\s\S]*grid-area:\s*brand/)
     expect(mobileBreakpoint).toMatch(/\.topbar-actions\s*\{[\s\S]*grid-area:\s*actions/)
     expect(mobileBreakpoint).toMatch(/\.command-center\s*\{[\s\S]*grid-area:\s*status/)
     expect(mobileBreakpoint).not.toMatch(/\.tutorial-button,\s*[\r\n]+\.settings-button\s*\{[\s\S]*position:\s*absolute/)
+    expect(narrowBreakpoint).toMatch(/\.topbar-config \.topbar-button-label\s*\{[\s\S]*display:\s*none/)
+    expect(narrowBreakpoint).toMatch(/\.studio-trigger \.topbar-button-label\s*\{[\s\S]*display:\s*inline/)
+    expect(smallestBreakpoint).toMatch(/\.studio-trigger \.topbar-button-label\s*\{[\s\S]*display:\s*none/)
   })
 
   it('uses tabbed chat and phone panes in single-column layouts', () => {
@@ -2028,7 +2440,9 @@ describe('App', () => {
     const mobileBreakpoint = readMediaBlock(responsiveCss, 'max-width: 620px')
     const narrowBreakpoint = readMediaBlock(responsiveCss, 'max-width: 360px')
 
-    expect(chatPanelCss).toMatch(/\.chat-empty-icon\s*\{[\s\S]*border-radius:\s*var\(--radius-2xl\)/)
+    expect(chatPanelCss).toMatch(/\.chat-empty-icon\s*\{[^}]*aspect-ratio:\s*1;/)
+    expect(chatPanelCss).toMatch(/\.chat-empty-state strong\s*\{[\s\S]*grid-column:\s*1\s*\/\s*-1/)
+    expect(chatPanelCss).not.toMatch(/@container chat \(max-width: 330px\)[\s\S]{0,180}grid-template-columns/)
     expect(mobileBreakpoint).toMatch(
       /\.chat-shell:has\(\.chat-empty-state\)\s*\{[\s\S]*min-height:\s*clamp\(320px,\s*42dvh,\s*420px\)/,
     )
@@ -2036,8 +2450,10 @@ describe('App', () => {
       /\.chat-stream:has\(\.chat-empty-state\)\s*\{[\s\S]*padding-bottom:\s*var\(--space-4\)/,
     )
     expect(narrowBreakpoint).toMatch(/\.chat-empty-state\s*\{[\s\S]*transform:\s*none/)
-    expect(narrowBreakpoint).toMatch(/\.chat-empty-icon\s*\{[\s\S]*border-radius:\s*var\(--radius-md\)/)
-    expect(narrowBreakpoint).toMatch(/\.chat-empty-icon\s*\{[\s\S]*height:\s*42px/)
+    expect(narrowBreakpoint).not.toMatch(/\.chat-empty-icon\s*\{[^}]*border-radius:/)
+    expect(narrowBreakpoint).toMatch(/\.chat-empty-icon\s*\{[\s\S]*height:\s*32px/)
+    expect(readFileSync('src/styles/setup-home.css', 'utf8')).toMatch(/\.setup-demo img\s*\{[^}]*width:\s*min\(88px,\s*80%\)/)
+    expect(layoutCss).toMatch(/\.phone-column:not\(:has\(\.device-quick-controls\.is-connected\)\) > \.phone-stage\s*\{[\s\S]*border-radius:/)
   })
 
   it('presents configuration as a bottom sheet on single-column layouts', () => {

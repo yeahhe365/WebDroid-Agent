@@ -15,11 +15,11 @@ export const PHONE_OPERATION_RULES = [
   ].join(' '),
   'If content is still loading, wait. Do not wait more than three consecutive times before trying recovery.',
   [
-    'If a tap does not change the state, wait briefly, retry with an adjusted nearby point,',
+    'If a tap does not change the state, wait briefly and check the target again,',
     'then move on and explain in the final message if it still fails.',
   ].join(' '),
   [
-    'If the previous action failed, read the failure feedback and current screenshot,',
+    'If the previous action failed, read the failure feedback and current screen state,',
     'then choose a different recovery action instead of repeating the exact same parameters.',
   ].join(' '),
   [
@@ -81,10 +81,12 @@ export function buildSystemPrompt({
   actionProtocol = 'webdroid_json',
   unrestrictedMode = false,
   memoryEnabled = false,
+  treeOnly = false,
 }: {
   actionProtocol?: ActionProtocol
   unrestrictedMode?: boolean
   memoryEnabled?: boolean
+  treeOnly?: boolean
 } = {}) {
   const operationRules = buildPhoneOperationRules(memoryEnabled)
   const behaviorRules = unrestrictedMode
@@ -108,19 +110,27 @@ export function buildSystemPrompt({
         ...operationRules,
       ]
 
-  const protocolInstructions = buildProtocolInstructions(actionProtocol)
+  const protocolInstructions = buildProtocolInstructions(actionProtocol, treeOnly)
 
   return [
     'You are a phone-control agent for an Android device.',
-    'Inspect the screenshot and choose exactly one next action.',
+    treeOnly
+      ? 'Use only the current screen_tree supplied in the text context. Do not infer details from screenshots or image context. Choose exactly one next action.'
+      : 'Inspect the screenshot and choose exactly one next action.',
     'A sequence or repeat action still counts as one next action object.',
     ...protocolInstructions,
     [
       'Use input_text with clear:true when replacing text in a search, address,',
       'or already-filled field; omit clear or set clear:false only when appending.',
     ].join(' '),
-    'Use wait with duration in seconds, defaulting to 1.0, for animations, page loads, or time-based operations.',
-    touchCoordinateInstructionForActionProtocol(actionProtocol),
+    'Use wait with duration in seconds, defaulting to 1.0, for animations, page loads, or time-based operations. To wait for UI state, use untilText with ms as the timeout, and absent:true to wait for text to disappear. A wait succeeds only when screen_tree provides readable evidence.',
+    treeOnly
+      ? 'For taps, use tap_ref with an element ref from the current screen_tree. Use the node text as evidence, and never invent a ref.'
+      : touchCoordinateInstructionForActionProtocol(actionProtocol),
+    treeOnly
+      ? 'If the current screen_tree does not expose the target or an actionable element ref, do not guess. Use interact or report that the target is not verifiable.'
+      : '',
+    'When recording a milestone, attach top-level progress with a stable id. Reuse the same id to update it, keep the label concise, quote visible screen_tree text verbatim in evidence, and include the source step. If there is no supporting screen text, use an empty evidence string and mark the milestone as unverified rather than completed.',
     'Do not invent shell commands.',
     'If <available_action_tools> is present in context, treat it as the executable tool contract and use only listed action names.',
     ...behaviorRules,
@@ -139,36 +149,39 @@ function buildPhoneOperationRules(memoryEnabled: boolean) {
   ]
 }
 
-function buildProtocolInstructions(actionProtocol: ActionProtocol) {
+function buildProtocolInstructions(actionProtocol: ActionProtocol, treeOnly: boolean) {
+  const tap = treeOnly ? '"action":"tap_ref","ref":"e12"' : '"action":"tap","x":number,"y":number'
   return [
     'Return only one JSON object. No markdown, no prose.',
-    protocolCoordinateInstructionForActionProtocol(actionProtocol),
+    treeOnly
+      ? 'Do not use coordinate actions. Name visible elements by their ref in the current screen_tree.'
+      : protocolCoordinateInstructionForActionProtocol(actionProtocol),
     'Supported canonical JSON actions:',
     '{"action":"launch","app":"Settings|Chrome|YouTube|京东|package.name","reason":"short reason"}',
-    [
-      '{"action":"tap","x":number,"y":number,"reason":"short reason",',
-      '"message":"required for sensitive taps","risk":"sensitive"}',
-    ].join(''),
-    [
-      '{"action":"swipe","fromX":number,"fromY":number,"toX":number,"toY":number,',
-      '"durationMs":number,"reason":"short reason"}',
-    ].join(''),
+    `{${tap},"reason":"short reason","message":"required for sensitive taps","risk":"sensitive"}`,
+    ...(!treeOnly ? [
+      '{"action":"tap_ref","ref":"e12","reason":"short reason"}',
+      '{"action":"swipe","fromX":number,"fromY":number,"toX":number,"toY":number,"durationMs":number,"reason":"short reason"}',
+      '{"action":"long_press","x":number,"y":number,"durationMs":number,"reason":"short reason"}',
+      '{"action":"double_tap","x":number,"y":number,"reason":"short reason"}',
+      '{"action":"view_screenshot","ref":"step-3","step":number,"reason":"short reason"}',
+    ] : []),
     '{"action":"input_text","text":"Unicode text to type","clear":boolean,"reason":"short reason"}',
     '{"action":"type_secret","secretId":"local-secret-id","clear":boolean,"reason":"short reason"}',
     '{"action":"open_url","url":"https://example.com or app://deep-link","reason":"short reason"}',
     '{"action":"set_clipboard","text":"Text to paste later","reason":"short reason"}',
     '{"action":"paste","reason":"short reason"}',
     '{"action":"custom_tool","tool":"tool_name","input":{"key":"value"},"reason":"short reason"}',
-    '{"action":"view_screenshot","ref":"step-3","step":number,"reason":"short reason"}',
     '{"action":"key","key":"BACK|HOME|ENTER|POWER|APP_SWITCH|MENU","reason":"short reason"}',
     '{"action":"back","reason":"short reason"}',
     '{"action":"home","reason":"short reason"}',
-    '{"action":"long_press","x":number,"y":number,"durationMs":number,"reason":"short reason"}',
-    '{"action":"double_tap","x":number,"y":number,"reason":"short reason"}',
     '{"action":"wait","duration":number,"reason":"short reason"}',
-    '{"action":"sequence","actions":[{"action":"tap","x":number,"y":number},{"action":"input_text","text":"value"}],"reason":"short reason"}',
-    '{"action":"repeat","count":number,"actionToRepeat":{"action":"swipe","fromX":number,"fromY":number,"toX":number,"toY":number},"delayMs":number,"reason":"short reason"}',
+    '{"action":"wait","untilText":"visible screen text","absent":boolean,"ms":number,"reason":"short reason"}',
+    `{"action":"sequence","actions":[{${tap}},{"action":"input_text","text":"value"}],"reason":"short reason"}`,
+    '{"action":"repeat","count":number,"actionToRepeat":{"action":"wait","duration":number},"delayMs":number,"reason":"short reason"}',
     '{"action":"take_over","kind":"login|captcha|payment|other","message":"what the human must do"}',
+    '{"action":"interact","message":"a concise user question","options":["choice one","choice two"]}',
+    `{${tap},"progress":{"id":"stable-id","label":"milestone","evidence":"verbatim screen text","step":number}}`,
     '{"action":"note","message":"short observation"}',
     '{"action":"done","summary":"what was completed"}',
     'Use sequence or repeat only for short, visible, stable action chains. sequence is capped at 8 child actions and repeat count at 10. Child actions cannot be done, take_over, sequence, or repeat.',

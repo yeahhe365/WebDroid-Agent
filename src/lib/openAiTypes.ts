@@ -82,6 +82,8 @@ export type ModelConfig = {
   qwenThinkingEnabled?: boolean
   qwenThinkingBudget?: number
   stream?: boolean
+  /** Prefer text-only Android screen context when the current UI tree is sufficient. Defaults to false. */
+  preferScreenTree?: boolean
 }
 
 /** Token counts reported by the model provider. */
@@ -89,10 +91,29 @@ export type ModelTokenUsage = {
   inputTokens: number
   outputTokens: number
   totalTokens: number
+  /** A missing input/output split or inconsistent total makes pricing incomplete. */
+  partial?: boolean
 }
 
-export type CompletionRequest = ModelConfig & {
+export type UsageObserver = {
+  /** Once per fetch, including retries that never get a response. */
+  onAttempt?: () => void
+  /** At most one cumulative reading per HTTP response. */
+  onUsage?: (usage: ModelTokenUsage) => void
+}
+
+export type ModelRequestControls = UsageObserver & {
+  signal?: AbortSignal
+  /** Throw to stop a suspended workflow before failover or any HTTP attempt. */
+  beforeSend?: () => void
+}
+
+export type CompletionRequest = ModelConfig & ModelRequestControls & {
   actionProtocol?: ActionProtocol
+  /** A standalone question about one crop, with no device actions. */
+  readOnlyImageQuestion?: boolean
+  /** Per-request result of the preference, screen-tree quality, and task checks. */
+  treeOnly?: boolean
   task: string
   conversation?: readonly AgentConversationMessage[]
   screenshotDataUrl: string
@@ -112,9 +133,6 @@ export type CompletionRequest = ModelConfig & {
   customTools?: readonly CustomToolDescriptor[]
   secrets?: readonly SecretDescriptor[]
   unrestrictedMode?: boolean
-  signal?: AbortSignal
-  /** Called once when the provider reports usage for this request. */
-  onUsage?: (usage: ModelTokenUsage) => void
 }
 
 export type PromptScreenshotAttachment = {
@@ -125,15 +143,13 @@ export type PromptScreenshotAttachment = {
   currentApp?: string
 }
 
-export type FinalResponseRequest = ModelConfig & {
+export type FinalResponseRequest = ModelConfig & ModelRequestControls & {
   task: string
   conversation?: readonly AgentConversationMessage[]
   history?: readonly AgentHistoryItem[]
   currentApp?: string
   deviceState?: DeviceState
   progressSummary?: string
-  signal?: AbortSignal
-  onUsage?: (usage: ModelTokenUsage) => void
 }
 
 export type RepairActionRequest = CompletionRequest & {

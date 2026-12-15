@@ -100,6 +100,10 @@ describe('passwords and one-time codes', () => {
 
   it('only counts pin/otp when a code follows', () => {
     expect(sensitiveCategory('my pin is 4829')).toBe('password')
+    expect(sensitiveCategory('PIN code 123456')).toBe('password')
+    expect(sensitiveCategory('PIN code: 123456')).toBe('password')
+    expect(sensitiveCategory('PIN code 1 2 3 4')).toBe('password')
+    expect(sensitiveCategory('Reset PIN code')).toBeNull()
     expect(sensitiveCategory('otp 551203')).toBe('password')
     expect(sensitiveCategory('PIN码是4829')).toBe('password')
   })

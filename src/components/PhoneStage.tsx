@@ -1,4 +1,5 @@
-import { Check, Loader2, Maximize2, Minimize2, RotateCcw, Smartphone, Usb, X, ZoomIn, ZoomOut } from 'lucide-react'
+import handset from '../assets/handset.svg'
+import { Check, Loader2, Maximize2, Minimize2, RotateCcw, Usb, X, ZoomIn, ZoomOut } from 'lucide-react'
 import {
   useEffect,
   useId,
@@ -6,7 +7,6 @@ import {
   useState,
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
-  type WheelEvent,
 } from 'react'
 import { DEFAULT_SWIPE_DURATION_MS, POINTER_SWIPE_THRESHOLD_PX } from '../lib/actionDefaults'
 import { buildActionPreview } from '../lib/actionPreview'
@@ -25,6 +25,8 @@ import { useOverlayLayer } from '../hooks/useOverlayLayer'
 export type PhoneStageProps = {
   copy: AppCopy
   displayedScreenshot: ScreenshotSource | null
+  frameStale?: boolean
+  onCaptureScreen?: () => void
   onConnectDevice?: () => void
   onRunInteractiveAction?: (action: AgentAction) => void
   pendingStep: AgentStep | null
@@ -33,22 +35,36 @@ export type PhoneStageProps = {
   deviceConnected?: boolean
 }
 
-export function PhoneStage({
+type ScreenshotInteraction = { frame: ScreenshotSource } & (
+  | { pointerId: number; x: number; y: number; rect: DOMRect }
+  | { draft: AgentAction; above: boolean }
+)
+
+export function PhoneStage(props: PhoneStageProps) {
+  // Keep zoom and fullscreen across normal frame updates, never across devices
+  // or a transition between the live preview, history and an empty dock.
+  const mode = !props.displayedScreenshot ? 'empty' : props.deviceConnected === false ? 'offline' : 'live'
+  return <PhonePreview key={mode} {...props} />
+}
+
+function PhonePreview({
   copy,
   displayedScreenshot,
+  frameStale = false,
+  onCaptureScreen,
   onConnectDevice,
   onRunInteractiveAction,
   pendingStep,
   busyTask = null,
   runningAgent = false,
-  deviceConnected = false,
+  deviceConnected,
 }: PhoneStageProps) {
-  const [draftAction, setDraftAction] = useState<AgentAction | null>(null)
-  const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null)
+  const [interaction, setInteraction] = useState<ScreenshotInteraction | null>(null)
   const [zoom, setZoom] = useState(1)
   const [fullscreen, setFullscreen] = useState(false)
   const screenshotLayerRef = useRef<HTMLSpanElement | null>(null)
   const stageRef = useRef<HTMLElement | null>(null)
+  const viewportRef = useRef<HTMLDivElement | null>(null)
   const fullscreenButtonRef = useRef<HTMLButtonElement | null>(null)
   const [screenshotButtonSize, setScreenshotButtonSize] = useState<{
     width: number
@@ -57,6 +73,17 @@ export function PhoneStage({
   const hasScreenshot = displayedScreenshot !== null
   const isFullscreenPreview = hasScreenshot && fullscreen
   const isAgentRunning = busyTask?.id === 'run-agent' || runningAgent
+  const interactiveFrame = deviceConnected !== false && !frameStale && !busyTask && onRunInteractiveAction
+    ? displayedScreenshot
+    : null
+  // A gesture belongs to one snapshot. Invalidate it before another frame can
+  // be painted or a new command can start with its coordinates.
+  if (interaction && interaction.frame !== interactiveFrame) {
+    setInteraction(null)
+  }
+  const draft = interaction && 'draft' in interaction ? interaction : null
+  const draftAction = draft?.draft
+  const dragStart = interaction && 'pointerId' in interaction ? interaction : null
 
   // ponytail: busier states reuse the busyTask signal useDeviceController already sets
   // (runTask ids 'connect-device'/'capture-screen'/'disconnect-device') — no new state needed.
@@ -93,19 +120,20 @@ export function PhoneStage({
 
   useBodyOverflow(isFullscreenPreview)
 
+  const layout = displayedScreenshot && screenshotButtonSize
+    ? containedImageLayout(displayedScreenshot.screen, screenshotButtonSize)
+    : null
+  const pendingOverlay = displayedScreenshot
+    ? pendingStepOverlay(pendingStep, displayedScreenshot)
+    : null
   const cursor: CursorPoint | null = (() => {
-    if (!displayedScreenshot || !isAgentRunning) return null
-    if (!pendingStep) return null
-    const action = pendingStep.executionAction
+    if (!displayedScreenshot || !isAgentRunning || !layout || !pendingStep || !pendingOverlay) return null
+    const action = pendingOverlay.action
     if (action.action === 'tap' || action.action === 'long_press' || action.action === 'double_tap') {
       const ss = displayedScreenshot.screen
-      const actionX = action.x
-      const actionY = action.y
-      const containerWidth = screenshotButtonSize?.width ?? ss.width
-      const containerHeight = screenshotButtonSize?.height ?? ss.height
       return {
-        x: (actionX / ss.width) * containerWidth,
-        y: (actionY / ss.height) * containerHeight,
+        x: (action.x / ss.width) * layout.size.width,
+        y: (action.y / ss.height) * layout.size.height,
         visible: true,
         animateMovement: true,
         moveSequence: pendingStep.index,
@@ -114,22 +142,19 @@ export function PhoneStage({
     return null
   })()
   const stageLabel = displayedScreenshot ? copy.androidScreenshot : placeholderLabel
+  const screenAspect = displayedScreenshot
+    ? displayedScreenshot.screen.width / displayedScreenshot.screen.height
+    : undefined
   const stageClassName = [
     'phone-stage',
     isFullscreenPreview ? 'phone-stage-fullscreen' : '',
+    screenAspect && screenAspect > 1 ? 'phone-stage-landscape' : '',
     hasScreenshot ? 'phone-stage-has-screenshot' : 'phone-stage-empty',
   ]
     .filter(Boolean)
     .join(' ')
   const zoomPercent = Math.round(zoom * 100)
   const surfacePercent = hasScreenshot ? zoomPercent : 100
-  const screenshotLayerStyle =
-    displayedScreenshot && screenshotButtonSize
-      ? containedImageLayerStyle(displayedScreenshot.screen, screenshotButtonSize)
-      : undefined
-  const pendingOverlay = displayedScreenshot
-    ? pendingStepOverlay(pendingStep, displayedScreenshot)
-    : null
 
   useOverlayLayer(isFullscreenPreview, () => setFullscreen(false))
   useDialogFocusTrap({
@@ -139,7 +164,7 @@ export function PhoneStage({
   })
 
   useEffect(() => {
-    if (!displayedScreenshot) {
+    if (!hasScreenshot) {
       return
     }
 
@@ -176,46 +201,58 @@ export function PhoneStage({
     })
     observer.observe(container)
     return () => observer.disconnect()
-  }, [displayedScreenshot])
+  }, [hasScreenshot])
 
   function pointerToScreenPoint(event: ReactPointerEvent<HTMLElement>) {
-    if (!displayedScreenshot) {
-      return { x: 0, y: 0 }
-    }
-
     const rect = event.currentTarget.getBoundingClientRect()
-    const xRatio = rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0
-    const yRatio = rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0
+    if (!interactiveFrame || rect.width <= 0 || rect.height <= 0) return null
+    const xRatio = (event.clientX - rect.left) / rect.width
+    const yRatio = (event.clientY - rect.top) / rect.height
     return {
-      x: screenCoordinateFromRatio(xRatio, displayedScreenshot.screen.width),
-      y: screenCoordinateFromRatio(yRatio, displayedScreenshot.screen.height),
+      rect,
+      x: screenCoordinateFromRatio(xRatio, interactiveFrame.screen.width),
+      y: screenCoordinateFromRatio(yRatio, interactiveFrame.screen.height),
     }
   }
 
   function startInteraction(event: ReactPointerEvent<HTMLElement>) {
-    if (event.pointerType === 'mouse' && event.button !== 0) {
+    if (!interactiveFrame || event.button !== 0) return
+    if (event.pointerType === 'touch' && !event.isPrimary) {
+      // An unsupported pinch must not turn the first finger's motion into a swipe.
+      if (dragStart) setInteraction(null)
       return
     }
+    if (dragStart) return
+    const point = pointerToScreenPoint(event)
+    if (!point) return
     event.preventDefault()
     event.stopPropagation()
     event.currentTarget.setPointerCapture?.(event.pointerId)
-    setDragStart(pointerToScreenPoint(event))
+    setInteraction({ frame: interactiveFrame, pointerId: event.pointerId, ...point })
   }
 
   function finishInteraction(event: ReactPointerEvent<HTMLElement>) {
     event.preventDefault()
     event.stopPropagation()
-    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    }
-    if (!dragStart) {
-      return
-    }
+    if (!dragStart || dragStart.pointerId !== event.pointerId) return
 
     const end = pointerToScreenPoint(event)
+    // Zooming, scrolling or resizing under a stationary pointer can look like
+    // a swipe. Only combine endpoints from the same coordinate system.
+    if (
+      !end || end.rect.left !== dragStart.rect.left || end.rect.top !== dragStart.rect.top ||
+      end.rect.width !== dragStart.rect.width || end.rect.height !== dragStart.rect.height
+    ) {
+      setInteraction(null)
+      return
+    }
     const distance = Math.hypot(end.x - dragStart.x, end.y - dragStart.y)
-    setDraftAction(
-      distance > POINTER_SWIPE_THRESHOLD_PX
+    // Pick the opposite edge of the visible preview, even when zoomed and scrolled.
+    const viewport = viewportRef.current?.getBoundingClientRect() ?? end.rect
+    setInteraction({
+      frame: dragStart.frame,
+      above: event.clientY > viewport.top + viewport.height / 2,
+      draft: distance > POINTER_SWIPE_THRESHOLD_PX
         ? {
             action: 'swipe',
             fromX: dragStart.x,
@@ -229,29 +266,33 @@ export function PhoneStage({
             x: dragStart.x,
             y: dragStart.y,
           },
-    )
-    setDragStart(null)
+    })
   }
 
   function cancelInteraction(event: ReactPointerEvent<HTMLElement>) {
-    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    }
-    setDragStart(null)
+    // lostpointercapture also fires after a successful pointerup.
+    setInteraction((current) =>
+      current && 'pointerId' in current && current.pointerId === event.pointerId ? null : current,
+    )
   }
 
   function changeZoom(delta: number) {
     setZoom((current) => clamp(Math.round((current + delta) * 100) / 100, 1, 3))
   }
 
-  function zoomWithWheel(event: WheelEvent<HTMLElement>) {
-    if (!event.ctrlKey && !event.metaKey) {
-      return
+  useEffect(() => {
+    const viewport = viewportRef.current
+    if (!viewport || !hasScreenshot) return
+    function zoomWithWheel(event: WheelEvent) {
+      if ((!event.ctrlKey && !event.metaKey) || !event.deltaY) return
+      if (event.target instanceof Element && event.target.closest('.screenshot-modal')) return
+      event.preventDefault()
+      changeZoom(event.deltaY < 0 ? 0.25 : -0.25)
     }
-
-    event.preventDefault()
-    changeZoom(event.deltaY < 0 ? 0.25 : -0.25)
-  }
+    // React's delegated wheel listener is passive and cannot stop page zoom.
+    viewport.addEventListener('wheel', zoomWithWheel, { passive: false })
+    return () => viewport.removeEventListener('wheel', zoomWithWheel)
+  }, [hasScreenshot])
 
   return (
     <section className={stageClassName} aria-label={stageLabel} ref={stageRef}>
@@ -261,19 +302,24 @@ export function PhoneStage({
             copy={copy}
             isBusy={isPlaceholderBusy}
             label={placeholderLabel}
-            onConnectDevice={onConnectDevice}
+            onConnectDevice={busyTask ? undefined : onConnectDevice}
           />
         ) : (
         <div
           className={isFullscreenPreview ? 'phone-frame phone-frame-fullscreen' : 'phone-frame'}
+          style={{ '--phone-aspect': screenAspect } as CSSProperties}
           role={isFullscreenPreview ? 'dialog' : undefined}
           aria-modal={isFullscreenPreview ? true : undefined}
           aria-label={isFullscreenPreview ? copy.fullscreenPhonePreview : undefined}
         >
-          <div className="phone-viewport" onWheel={zoomWithWheel}>
+          <div className="phone-viewport" ref={viewportRef}>
             <div
               className="phone-zoom-surface"
-              style={{ height: `${surfacePercent}%`, width: `${surfacePercent}%` }}
+              style={{
+                height: `${surfacePercent}%`, width: `${surfacePercent}%`,
+                maxWidth: `calc(${surfacePercent}cqh * var(--phone-aspect))`,
+                maxHeight: `calc(${surfacePercent}cqw / var(--phone-aspect))`,
+              }}
             >
               {displayedScreenshot ? (
                 <ScreenshotLightbox
@@ -293,7 +339,7 @@ export function PhoneStage({
                   <span
                     className="screenshot-visible-layer"
                     ref={screenshotLayerRef}
-                    style={screenshotLayerStyle}
+                    style={layout?.style}
                   >
                     {pendingOverlay ? (
                       <ActionOverlay
@@ -309,7 +355,7 @@ export function PhoneStage({
                         title={buildActionPreview(draftAction)}
                       />
                     ) : null}
-                    {onRunInteractiveAction ? (
+                    {interactiveFrame ? (
                       <span
                         aria-label={copy.screenshotInteractionLayer}
                         className="screenshot-command-layer"
@@ -319,15 +365,16 @@ export function PhoneStage({
                           event.stopPropagation()
                         }}
                         onPointerCancel={cancelInteraction}
+                        onLostPointerCapture={cancelInteraction}
                         onPointerDown={startInteraction}
                         onPointerUp={finishInteraction}
                       />
                     ) : null}
-                    {cursor && screenshotButtonSize ? (
+                    {cursor && layout ? (
                       <AgentCursor
                         cursor={cursor}
                         isVisible={true}
-                        viewportSize={screenshotButtonSize}
+                        viewportSize={layout.size}
                       />
                     ) : null}
                   </span>
@@ -348,17 +395,14 @@ export function PhoneStage({
                           : copy.noScreenshotHint}
                       </span>
                     )}
-                    {placeholderState === 'idle' && !deviceConnected && onConnectDevice ? (
+                    {placeholderState === 'connected-waiting' && onCaptureScreen ? (
                       <button
                         type="button"
                         className="phone-connect-cta"
-                        aria-label={`${copy.connect} ${copy.device}`}
-                        title={`${copy.connect} ${copy.device}`}
-                        onClick={onConnectDevice}
+                        onClick={onCaptureScreen}
                         disabled={Boolean(busyTask)}
                       >
-                        <Usb size={14} aria-hidden="true" />
-                        {copy.connect}
+                        {copy.refreshPreview}
                       </button>
                     ) : null}
                   </div>
@@ -366,13 +410,26 @@ export function PhoneStage({
               )}
             </div>
           </div>
-          {displayedScreenshot && draftAction ? (
-            <div className="screenshot-command-draft">
+          {frameStale && hasScreenshot && deviceConnected && !busyTask ? (
+            <div className="phone-stale-preview" role="status">
+              <span>{copy.stalePreview}</span>
+              {onCaptureScreen ? (
+                <button type="button" className="phone-connect-cta" onClick={onCaptureScreen}>
+                  {copy.refreshPreview}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {interactiveFrame && draftAction ? (
+            <div className="screenshot-command-draft" data-above={draft?.above || undefined}>
               <span>{previewInteractiveAction(draftAction)}</span>
               <button
                 type="button"
                 aria-label={copy.runGeneratedAction}
-                onClick={() => onRunInteractiveAction?.(draftAction)}
+                onClick={() => {
+                  setInteraction(null)
+                  onRunInteractiveAction?.(draftAction)
+                }}
               >
                 <Check size={14} />
                 {copy.execute}
@@ -380,7 +437,7 @@ export function PhoneStage({
               <button
                 type="button"
                 aria-label={copy.clearGeneratedAction}
-                onClick={() => setDraftAction(null)}
+                onClick={() => setInteraction(null)}
               >
                 <X size={14} />
                 {copy.clear}
@@ -421,6 +478,7 @@ export function PhoneStage({
             </button>
             <button
               type="button"
+              ref={fullscreenButtonRef}
               aria-label={fullscreen ? copy.exitPhoneFullscreen : copy.showPhoneFullscreen}
               title={fullscreen ? copy.exitPhoneFullscreen : copy.showPhoneFullscreen}
               onClick={() => setFullscreen((current) => !current)}
@@ -449,15 +507,11 @@ function DeviceDock({
     <div className="device-dock" aria-busy={isBusy || undefined}>
       <div className="device-dock-visual" aria-hidden="true">
         {isBusy ? (
-          <Loader2 className="spin" size={34} />
+          <Loader2 className="spin" size={36} />
         ) : (
-          <Smartphone size={36} strokeWidth={1.7} />
+          <img src={handset} alt="" width="214" height="412" />
         )}
-        <span className="device-dock-usb-badge">
-          <Usb size={14} />
-        </span>
       </div>
-      <p className="device-dock-eyebrow">{copy.deviceDockEyebrow}</p>
       <h2 className="device-dock-title">{isBusy ? label : copy.deviceDockTitle}</h2>
       <p className="device-dock-body">
         {isBusy ? copy.deviceDockConnectingBody : copy.deviceDockBody}
@@ -471,15 +525,8 @@ function DeviceDock({
           onClick={onConnectDevice}
         >
           <Usb size={15} aria-hidden="true" />
-          {copy.connect}
+          {copy.setupStepDeviceAction}
         </button>
-      ) : null}
-      {!isBusy ? (
-        <ul className="device-dock-points">
-          <li><Check size={12} aria-hidden="true" />{copy.deviceDockPointScreenshot}</li>
-          <li><Check size={12} aria-hidden="true" />{copy.deviceDockPointControl}</li>
-          <li><Check size={12} aria-hidden="true" />{copy.deviceDockPointInput}</li>
-        </ul>
       ) : null}
       <p className="device-dock-note">{copy.deviceDockRequirement}</p>
     </div>
@@ -502,42 +549,26 @@ function screenCoordinateFromRatio(ratio: number, axisSize: number) {
   return clamp(Math.round(clamp(ratio, 0, 1) * axisSize), 0, maxCoordinate)
 }
 
-function containedImageLayerStyle(
+function containedImageLayout(
   screen: { width: number; height: number },
   container: { width: number; height: number },
-): CSSProperties {
+): { style: CSSProperties; size: { width: number; height: number } } | null {
   if (screen.width <= 0 || screen.height <= 0 || container.width <= 0 || container.height <= 0) {
-    return {}
+    return null
   }
 
-  const imageAspect = screen.width / screen.height
-  const containerAspect = container.width / container.height
-
-  if (Math.abs(containerAspect - imageAspect) < 0.0001) {
-    return {
-      height: '100%',
-      left: '0%',
-      top: '0%',
-      width: '100%',
-    }
-  }
-
-  if (containerAspect > imageAspect) {
-    const width = (imageAspect / containerAspect) * 100
-    return {
-      height: '100%',
-      left: percent((100 - width) / 2),
-      top: '0%',
-      width: percent(width),
-    }
-  }
-
-  const height = (containerAspect / imageAspect) * 100
+  const scale = Math.min(container.width / screen.width, container.height / screen.height)
+  const size = { width: screen.width * scale, height: screen.height * scale }
+  const width = (size.width / container.width) * 100
+  const height = (size.height / container.height) * 100
   return {
-    height: percent(height),
-    left: '0%',
-    top: percent((100 - height) / 2),
-    width: '100%',
+    size,
+    style: {
+      height: percent(height),
+      left: percent((100 - width) / 2),
+      top: percent((100 - height) / 2),
+      width: percent(width),
+    },
   }
 }
 

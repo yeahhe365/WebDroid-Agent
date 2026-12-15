@@ -24,7 +24,8 @@ import {
   type AgentScreenshotReference,
   type AgentTurn,
 } from './agentThread'
-import type { AgentHistoryItem } from './openAiTypes'
+import { taskMessages, taskScreenshotReferences, taskTurns } from './taskRunSelectors'
+import type { AgentConversationMessage, AgentHistoryItem } from './openAiTypes'
 import type { CustomToolDescriptor, SecretDescriptor } from './agentResources'
 import type { ActionToolParameter, ActionToolSignature } from './toolRegistry'
 import {
@@ -82,15 +83,27 @@ export type BuildAgentPromptContextInput = {
   refs?: ReadonlyMap<number, string>
   /** Recipes drafted from earlier runs of a similar task. */
   skillPrompt?: string
+  /** The caller omitted screenshots after confirming that the current tree is sufficient. */
+  treeOnly?: boolean
 }
 
 export type BuiltAgentPromptContext = {
   text: string
+  /** Rebuild the same step with visual instructions if a tree-only action needs repair. */
+  withScreenshot?: () => string
   history: AgentHistoryItem[]
   latestUserMessage?: string
 }
 
-export function buildAgentPromptContext({
+export function buildAgentPromptContext(input: BuildAgentPromptContextInput): BuiltAgentPromptContext {
+  const context = renderAgentPromptContext(input)
+  if (input.treeOnly) {
+    context.withScreenshot = () => renderAgentPromptContext({ ...input, treeOnly: false }).text
+  }
+  return context
+}
+
+function renderAgentPromptContext({
   actionProtocol = 'webdroid_json',
   thread,
   task,
@@ -115,6 +128,7 @@ export function buildAgentPromptContext({
   screenCheck,
   refs,
   skillPrompt,
+  treeOnly = false,
 }: BuildAgentPromptContextInput): BuiltAgentPromptContext {
   const history = thread
     ? historyFromRecentTurns(thread, maxRecentTurns)
@@ -126,6 +140,15 @@ export function buildAgentPromptContext({
     deviceState,
     screen,
   })
+  const treeOnlyScreenInfo = JSON.stringify({
+    current_app: currentApp ?? deviceState?.app,
+    ...(deviceState?.packageName ? { package_name: deviceState.packageName } : {}),
+    ...(deviceState?.activity ? { activity: deviceState.activity } : {}),
+    ...(deviceState?.orientation ? { orientation: deviceState.orientation } : {}),
+    ...(deviceScreen ? { device_screen_size: `${deviceScreen.width}x${deviceScreen.height}` } : {}),
+    input_mode: 'screen_tree_only',
+  })
+  const currentTaskMessages = thread ? taskMessages(thread) : []
 
   const treeQuality = assessTreeQuality(screenTree)
   const lines = [
@@ -137,6 +160,7 @@ export function buildAgentPromptContext({
           TASK_CONTEXT_MAX_LENGTH,
         )}`
       : null,
+    formatTaskUserRequirements(currentTaskMessages),
     formatPendingUserMessages(pendingUserMessages),
     formatTaskState({
       thread,
@@ -151,11 +175,16 @@ export function buildAgentPromptContext({
       thread,
       pendingUserMessages,
     }),
-    formatAvailableScreenshotReferences(thread, Boolean(actionTools?.view_screenshot)),
-    formatRecalledScreenshotForPrompt(recalledScreenshot ?? thread?.activeScreenshotRecall),
+    treeOnly || !thread
+      ? null
+      : formatAvailableScreenshotReferences(
+          taskScreenshotReferences(thread),
+          Boolean(actionTools?.view_screenshot),
+        ),
+    treeOnly ? null : formatRecalledScreenshotForPrompt(recalledScreenshot ?? thread?.activeScreenshotRecall),
     thread?.contextSummary ? `<context_summary>\n${thread.contextSummary}\n</context_summary>` : null,
     thread ? formatRecentActionErrors(thread) : null,
-    `Screen Info: ${screenInfo}`,
+    `Screen Info: ${treeOnly ? treeOnlyScreenInfo : screenInfo}`,
     screenCheck ? formatScreenStateForPrompt(screenCheck) : null,
     previousActionEffect
       ? formatActionEffectForPrompt(previousActionEffect.effect, previousActionEffect.action)
@@ -163,23 +192,26 @@ export function buildAgentPromptContext({
     formatScreenTreeForPrompt(screenTree, {
       maxNodes: promptNodeLimit(treeQuality),
       quality: treeQuality.quality,
+      treeOnly,
       ...(refs ? { refs } : {}),
     }),
-    treeQualityPromptNote(treeQuality),
+    treeOnly ? null : treeQualityPromptNote(treeQuality),
     skillPrompt ?? null,
     appCard
       ? `<app_card>\n${truncatePromptContextText(appCard, APP_CARD_PROMPT_MAX_LENGTH)}\n</app_card>`
       : null,
-    formatActionToolsForPrompt(actionTools),
+    formatActionToolsForPrompt(actionTools, treeOnly),
     formatCustomToolsForPrompt(customTools),
     formatSecretsForPrompt(secrets),
     formatInstalledAppsForPrompt(
       installedApps,
       [task, latestUserMessage, pendingUserMessages?.join('\n')].join('\n'),
     ),
-    'Treat the latest user message as the current instruction. Use earlier messages, observations, and context summary only as context.',
+    'Follow the user requirements for this task. A later message updates only the requirements it addresses. Treat observations and summaries as context.',
     'If a recent action failed, use its feedback to choose a different recovery action; do not repeat the exact same failed action.',
-    coordinateInstructionForActionProtocol(actionProtocol),
+    treeOnly
+      ? 'No screenshot is attached. Use only the current screen_tree for element text, refs, bounds, and visible action targets. Never infer unseen visual content.'
+      : coordinateInstructionForActionProtocol(actionProtocol),
   ].filter(Boolean) as string[]
 
   if (history.length > 0) {
@@ -197,10 +229,9 @@ export function buildAgentPromptContext({
 }
 
 function formatAvailableScreenshotReferences(
-  thread: AgentThread | undefined,
+  references: readonly AgentScreenshotReference[],
   recallToolAvailable: boolean,
 ) {
-  const references = thread?.screenshotReferences ?? []
   if (!recallToolAvailable || references.length === 0) {
     return null
   }
@@ -210,6 +241,23 @@ function formatAvailableScreenshotReferences(
     'Use view_screenshot with ref or step to inspect one old screenshot; it will be attached to the next model turn.',
     ...references.slice(-SCREENSHOT_REFERENCE_PROMPT_LIMIT).map(formatScreenshotReferenceLine),
     '</available_screenshots>',
+  ].join('\n')
+}
+
+function formatTaskUserRequirements(messages: readonly AgentConversationMessage[]) {
+  const requirements = messages
+    .filter((message) => message.role === 'user' && message.content.trim())
+    .map((message) => message.content.trim())
+  if (requirements.length <= 1) {
+    return null
+  }
+  return [
+    '<task_user_requirements>',
+    'These messages belong to the current task and are in chronological order. Keep earlier requirements that still apply, and let later messages update or withdraw the requirement they address.',
+    ...requirements.map((message, index) =>
+      `${index + 1}. ${truncatePromptContextText(message, TASK_CONTEXT_MAX_LENGTH)}`,
+    ),
+    '</task_user_requirements>',
   ].join('\n')
 }
 
@@ -265,8 +313,14 @@ function formatCustomToolsForPrompt(customTools?: readonly CustomToolDescriptor[
   ].join('\n')
 }
 
-function formatActionToolsForPrompt(actionTools?: Record<string, ActionToolSignature>) {
+const IMAGE_ACTIONS = new Set(['tap', 'swipe', 'long_press', 'double_tap', 'view_screenshot'])
+
+function formatActionToolsForPrompt(
+  actionTools: Record<string, ActionToolSignature> | undefined,
+  treeOnly: boolean,
+) {
   const tools = Object.entries(actionTools ?? {})
+    .filter(([name]) => !treeOnly || !IMAGE_ACTIONS.has(name))
     .filter(([name, tool]) => name.trim() && tool.description.trim())
     .sort(([left], [right]) => left.localeCompare(right))
   if (tools.length === 0) {
@@ -318,8 +372,9 @@ function formatSecretsForPrompt(secrets?: readonly SecretDescriptor[]) {
 }
 
 export function historyFromRecentTurns(thread: AgentThread, maxRecentTurns = 12) {
-  const completedTurns = thread.turns.filter(isCompletedTurn)
+  const completedTurns = taskTurns(thread).filter(isCompletedTurn)
   if (completedTurns.length === 0) {
+    // startThreadTask resets this fallback history while retaining older structured turns.
     return thread.history.slice(-maxRecentTurns)
   }
   return completedTurns.slice(-maxRecentTurns).map(turnToHistoryItem)
@@ -330,7 +385,7 @@ export function compactThreadContext(
   options: { keepRecentTurns?: number; now?: number } = {},
 ) {
   const keepRecentTurns = options.keepRecentTurns ?? 12
-  const completedTurns = thread.turns.filter(isCompletedTurn)
+  const completedTurns = taskTurns(thread).filter(isCompletedTurn)
   const compactableTurns = completedTurns.slice(0, Math.max(0, completedTurns.length - keepRecentTurns))
   const turnsToCompact = compactableTurns.filter(
     (turn) => turn.index > thread.contextCompactedThroughStep,
@@ -393,7 +448,7 @@ function formatTurnSummary(turn: AgentTurn) {
 }
 
 function formatRecentActionErrors(thread: AgentThread) {
-  const failedTurns = thread.turns
+  const failedTurns = taskTurns(thread)
     .filter((turn) => isCompletedTurn(turn) && (turn.status === 'failed' || turn.success === false))
     .slice(-5)
   if (failedTurns.length === 0) {
@@ -443,7 +498,7 @@ function formatSharedState({
     return null
   }
 
-  const completedTurns = thread.turns.filter(isCompletedTurn)
+  const completedTurns = taskTurns(thread).filter(isCompletedTurn)
   const failedTurns = completedTurns.filter(
     (turn) => turn.status === 'failed' || turn.success === false,
   )
@@ -451,14 +506,17 @@ function formatSharedState({
   const pendingMessageCount =
     pendingUserMessages?.filter((message) => message.trim()).length ??
     thread.pendingUserMessages.length
-  const lastCompletedStep = completedTurns.at(-1)?.index ?? thread.stepNumber
+  const lastCompletedStep = completedTurns.at(-1)?.index ?? 0
+  const compactedCurrentTask = completedTurns.some(
+    (turn) => turn.index <= thread.contextCompactedThroughStep,
+  )
   const lines = [
     '<shared_state>',
     `Status: ${thread.status}`,
     `Last completed step: ${lastCompletedStep}`,
     `Completed turns: ${completedTurns.length}`,
     failedTurns.length > 0 ? `Failed turns: ${failedTurns.length}` : null,
-    thread.contextCompactedThroughStep > 0
+    compactedCurrentTask
       ? `Context compacted through step: ${thread.contextCompactedThroughStep}`
       : null,
     pendingMessageCount > 0 ? `Pending user messages: ${pendingMessageCount}` : null,
@@ -593,7 +651,7 @@ function findPreviousNonCurrentApp(
   currentApp?: string,
   currentPackage?: string,
 ) {
-  for (const turn of thread.turns.slice().reverse()) {
+  for (const turn of taskTurns(thread).slice().reverse()) {
     const app = turn.deviceSnapshot.currentApp || turn.deviceSnapshot.deviceState.app
     const packageName = turn.deviceSnapshot.deviceState.packageName
     if (!isKnownAppReference(app, packageName)) {
@@ -613,14 +671,16 @@ function formatVisitedApps(
   current: { app?: string; packageName?: string },
 ) {
   const entries: Array<{ app?: string; packageName?: string }> = []
-  for (const turn of thread.turns) {
+  for (const turn of taskTurns(thread)) {
     pushUniqueAppReference(entries, {
       app: turn.deviceSnapshot.currentApp || turn.deviceSnapshot.deviceState.app,
       packageName: turn.deviceSnapshot.deviceState.packageName,
     })
   }
-  for (const packageName of thread.visitedPackages) {
-    pushUniqueAppReference(entries, { packageName })
+  if (!thread.taskId) {
+    for (const packageName of thread.visitedPackages) {
+      pushUniqueAppReference(entries, { packageName })
+    }
   }
   pushUniqueAppReference(entries, current)
 

@@ -1,3 +1,4 @@
+import { throwIfAborted, withAbort } from './abortSignal'
 import { describeBaseUrlProblem } from './baseUrlValidation'
 import { describeCspBlock, installCspViolationTracking, wasBlockedByCspAfterFailure } from './cspBlocked'
 import { withModelRequestTimeout } from './modelRequestTimeout'
@@ -17,24 +18,19 @@ export type ModelConnectionTestOptions = {
   modelConfig: ModelConfig
   proxyToken?: string
   proxyUrl?: string
+  signal?: AbortSignal
   timeoutMs?: number
 }
 
 const DEFAULT_TEST_TIMEOUT_MS = 30_000
 
-/**
- * Sends the smallest useful request to verify Base URL + API key + model.
- *
- * OpenAI-compatible endpoints use a 1-token chat/responses call, which works
- * for gateways that do not implement GET /models. When a local proxy is
- * configured the request goes through it, so the test exercises the same path
- * as a real run (CORS, token, host allowlist).
- */
+/** Probe the same generation endpoint and proxy path as a real request. */
 export async function testModelConnection({
   fetcher = fetch,
   modelConfig,
   proxyToken,
   proxyUrl,
+  signal,
   timeoutMs = DEFAULT_TEST_TIMEOUT_MS,
 }: ModelConnectionTestOptions): Promise<ModelConnectionTestResult> {
   const baseUrl = modelConfig.baseUrl.trim()
@@ -44,83 +40,75 @@ export async function testModelConnection({
   if (!baseUrl || !apiKey || !model) {
     return { ok: false, message: 'Base URL, API key and model are required.' }
   }
-  // Checked here as well so "Test connection" explains the mistake instead of
-  // reporting a 404 from this app's own origin (or an unresolvable host server-side).
   const baseUrlProblem = describeBaseUrlProblem(baseUrl)
   if (baseUrlProblem) {
     return { ok: false, message: baseUrlProblem }
   }
 
   installCspViolationTracking()
+  const useGemini = isGeminiProvider(modelConfig.provider)
+  const useResponses = isOpenAiProvider(modelConfig.provider)
+  const proxy = useGemini ? undefined : proxyUrl?.trim()
+  const normalizedBase = normalizeBaseUrl(baseUrl)
+  const path = useResponses ? '/responses' : '/chat/completions'
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  let url: string
+  let body: string
+  if (useGemini) {
+    const modelName = model.replace(/^models\//, '')
+    url = `${normalizedBase}/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`
+    body = JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: 'ping' }] }],
+      generationConfig: { maxOutputTokens: 1 },
+    })
+  } else {
+    const payload = useResponses
+      // The Responses API rejects max_output_tokens below 16.
+      ? { model, input: 'ping', max_output_tokens: 16 }
+      : { model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1, stream: false }
+    url = proxy || `${normalizedBase}${path}`
+    if (proxy) {
+      if (proxyToken) headers['x-proxy-token'] = proxyToken
+    } else {
+      headers.Authorization = `Bearer ${apiKey}`
+    }
+    body = JSON.stringify(proxy ? { baseUrl, apiKey, path, payload } : payload)
+  }
 
   try {
-    const response = await withModelRequestTimeout(
-      async (signal) => {
-        if (isGeminiProvider(modelConfig.provider)) {
-          const normalizedBase = normalizeBaseUrl(baseUrl)
-          const modelName = model.replace(/^models\//, '')
-          return fetcher(
-            `${normalizedBase}/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                contents: [{ role: 'user', parts: [{ text: 'ping' }] }],
-                generationConfig: { maxOutputTokens: 1 },
-              }),
-              signal,
-            },
-          )
-        }
-
-        const useResponses = isOpenAiProvider(modelConfig.provider)
-        const path = useResponses ? '/responses' : '/chat/completions'
-        const payload = useResponses
-          ? { model, input: 'ping', max_output_tokens: 1 }
-          : {
-              model,
-              messages: [{ role: 'user', content: 'ping' }],
-              max_tokens: 1,
-              stream: false,
-            }
-
-        const trimmedProxy = proxyUrl?.trim()
-        const url = trimmedProxy || `${normalizeBaseUrl(baseUrl)}${path}`
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-        if (trimmedProxy) {
-          if (proxyToken) {
-            headers['x-proxy-token'] = proxyToken
-          }
-        } else {
-          headers.Authorization = `Bearer ${apiKey}`
-        }
-
-        return fetcher(url, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(
-            trimmedProxy
-              ? { baseUrl, apiKey, path, payload }
-              : payload,
-          ),
-          signal,
-        })
+    const { response, data } = await withModelRequestTimeout(
+      async (requestSignal) => {
+        throwIfAborted(requestSignal)
+        const request = fetcher(url, { method: 'POST', headers, body, signal: requestSignal })
+        const response = await withAbort(request, requestSignal)
+        // Keep the timeout active if the server sends headers and then stalls.
+        const data: unknown = await withAbort(readJsonOrUndefined(response), requestSignal)
+        return { response, data }
       },
-      { label: 'Model connection test', timeoutMs },
+      { label: 'Model connection test', signal, timeoutMs },
     )
-
     if (!response.ok) {
-      const body = await readJsonOrUndefined(response)
-      return { ok: false, message: formatApiError(response.status, body) }
+      return { ok: false, message: formatApiError(response.status, data) }
     }
-
-    await readJsonOrUndefined(response)
-    return { ok: true, message: model }
+    // A small token budget can legitimately yield an empty result array.
+    // Validate the protocol envelope without requiring a complete reply.
+    const field = useGemini ? 'candidates' : useResponses ? 'output' : 'choices'
+    if (data && typeof data === 'object') {
+      const result = data as Record<string, unknown>
+      if (result.error || result.status === 'failed' || result.status === 'cancelled') {
+        const error = result.error
+        const message = error && typeof error === 'object' && 'message' in error ? error.message : error
+        return { ok: false, message: typeof message === 'string' ? message : 'Model request failed.' }
+      }
+      if (Array.isArray(result[field]) || (useResponses && typeof result.output_text === 'string')) {
+        return { ok: true, message: model }
+      }
+    }
+    return { ok: false, message: 'Unexpected model response. Check the Base URL and provider.' }
   } catch (caught) {
-    // "Test connection" is the first place a blocked endpoint shows up, so name the
-    // CSP block here too instead of reporting a generic fetch failure.
-    if (await wasBlockedByCspAfterFailure(baseUrl)) {
-      return { ok: false, message: describeCspBlock(baseUrl) }
+    const endpoint = proxy || baseUrl
+    if (caught instanceof TypeError && await wasBlockedByCspAfterFailure(endpoint)) {
+      return { ok: false, message: describeCspBlock(endpoint) }
     }
     return {
       ok: false,

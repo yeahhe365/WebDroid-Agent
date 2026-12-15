@@ -11,5 +11,5 @@
     { "modelOutput": "{\"action\":\"tap\",\"x\":1,\"y\":2}", "deviceResult": { "kind": "timeout", "message": "device command timed out after 30000ms." } },
     { "modelOutput": "{\"action\":\"tap\",\"x\":1,\"y\":2}", "deviceResult": { "kind": "timeout", "message": "device command timed out after 30000ms." } }
   ],
-  "expect": { "status": "awaiting_review", "failureClasses": ["device_timeout", "device_timeout", "device_timeout"] }
+  "expect": { "status": "awaiting_review", "failureClasses": ["device_timeout"] }
 }

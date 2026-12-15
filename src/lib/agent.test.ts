@@ -11,6 +11,7 @@ import {
   type AgentStep,
 } from './agent'
 import { OpenAiClientError } from './openAiErrors'
+import * as screenshotBlank from './screenshotBlank'
 import type { OpenAiClient } from './openAiTypes'
 import { ActionToolRegistry, createDefaultActionToolRegistry } from './toolRegistry'
 
@@ -457,7 +458,7 @@ describe('runAgentStep', () => {
     expect(client.completeAction).toHaveBeenCalledTimes(2)
     expect(client.completeAction).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        conversation: [],
+        conversation: [expect.objectContaining({ role: 'user', content: 'Open Settings' })],
         stream: false,
         promptContext: expect.stringContaining('previous model response'),
       }),
@@ -657,6 +658,37 @@ describe('createAgentRunner', () => {
     expect(device.executed).toEqual([])
   })
 
+  it('stops during image decoding without publishing a late preview', async () => {
+    const device = fakeDevice()
+    const controller = new AbortController()
+    const onStep = vi.fn()
+    let finishDecoding!: (value: boolean) => void
+    const decode = vi.spyOn(screenshotBlank, 'looksBlankScreenshot').mockImplementationOnce(
+      () => new Promise<boolean>((resolve) => { finishDecoding = resolve }),
+    )
+    try {
+      const run = createAgentRunner({
+        device,
+        client: sequentialClient(['{"action":"back"}']),
+      }).run({
+        task: 'Go back',
+        modelConfig: MODEL_CONFIG,
+        autoExecute: true,
+        maxSteps: 1,
+        signal: controller.signal,
+        onStep,
+      })
+      await vi.waitFor(() => expect(decode).toHaveBeenCalledTimes(1))
+      controller.abort()
+      finishDecoding(false)
+      expect((await run).status).toBe('stopped')
+      expect(onStep).not.toHaveBeenCalled()
+      expect(device.executed).toEqual([])
+    } finally {
+      decode.mockRestore()
+    }
+  })
+
   it('records an executed action even when the run is aborted right after execution', async () => {
     const device = fakeDevice()
     const controller = new AbortController()
@@ -794,6 +826,67 @@ describe('createAgentRunner', () => {
     expect(device.executed).toEqual([])
   })
 
+  it('preserves the screen-detected takeover kind on the recorded turn', async () => {
+    const device = fakeDevice()
+    device.getScreenTree = async () => ({ nodes: [{ index: 0, text: 'Verify you are human' }] })
+    const session = createAgentSession('Open app')
+    const result = await createAgentRunner({
+      device,
+      client: sequentialClient(['{"action":"take_over","message":"Help requested"}']),
+    }).run({ modelConfig: MODEL_CONFIG, task: session.task, autoExecute: true, maxSteps: 1, session })
+
+    expect(result.takeoverKind).toBe('captcha')
+    expect(result.steps[0]?.takeoverKind).toBe('captcha')
+    expect(session.turns[0]?.takeoverKind).toBe('captcha')
+    expect(device.executed).toEqual([])
+  })
+
+  it('forwards automatic policy decisions to the audit callback and the caller', async () => {
+    const device = fakeDevice()
+    const onIrreversibleBlocked = vi.fn()
+    const result = await createAgentRunner({
+      device,
+      client: sequentialClient(['{"action":"tap","x":100,"y":200}']),
+    }).run({
+      modelConfig: MODEL_CONFIG,
+      task: 'Pay now and place order',
+      autoExecute: true,
+      maxSteps: 1,
+      unrestrictedMode: true,
+      onIrreversibleBlocked,
+    })
+    expect(device.executed).toEqual([])
+    expect(result.status).toBe('awaiting_takeover')
+    expect(result.takeoverKind).toBe('payment')
+    expect(onIrreversibleBlocked).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ action: 'tap' }), result.reason,
+    )
+  })
+
+  it('keeps a quota-blocked note out of memory and marks it for review', async () => {
+    const device = fakeDevice()
+    device.getScreenTree = async () => ({ nodes: [{ index: 0, text: 'Daily limit reached' }] })
+    const session = createAgentSession('Open app')
+    const onMemoryItem = vi.fn()
+    const result = await createAgentRunner({
+      device,
+      client: sequentialClient(['{"action":"note","message":"Did not run"}']),
+    }).run({
+      modelConfig: MODEL_CONFIG,
+      task: session.task,
+      autoExecute: true,
+      maxSteps: 1,
+      session,
+      memoryEnabled: true,
+      onMemoryItem,
+    })
+    expect(result.reviewKind).toBe('limit')
+    expect(session.turns[0]).toMatchObject({ status: 'awaiting_review', reviewKind: 'limit' })
+    expect(session.memory).toHaveLength(0)
+    expect(onMemoryItem).not.toHaveBeenCalled()
+    expect(device.executed).toEqual([])
+  })
+
   it('pauses between steps and resumes the same session', async () => {
     const device = fakeDevice()
     const session = createAgentSession('Tap once then finish')
@@ -873,9 +966,10 @@ describe('createAgentRunner', () => {
       maxSteps: 5,
     })
 
-    expect(result.status).toBe('awaiting_takeover')
+    expect(result.status).toBe('awaiting_review')
+    expect(result.reviewKind).toBe('answer')
     expect(result.steps[0].action).toEqual({
-      action: 'take_over',
+      action: 'interact',
       message: 'choose an account',
     })
     expect(device.executed).toEqual([])
@@ -1477,32 +1571,27 @@ describe('createAgentRunner', () => {
 })
 
 describe('failure classification and retry budget', () => {
-  it('retries a device timeout up to the budget and then asks for review', async () => {
+  it('does not repeat a write when the receipt times out', async () => {
     const { device, callCount } = deviceFailingWith(
       () => new DeviceBackendError('device command timed out after 30000ms.', 'timeout'),
     )
+    const session = createAgentSession('tap something')
     const result = await createAgentRunner({
       device,
       client: sequentialClient(['{"action":"tap","x":1,"y":2}']),
-    }).run({ modelConfig: MODEL_CONFIG, task: 'tap something', autoExecute: true, maxSteps: 5 })
+    }).run({ modelConfig: MODEL_CONFIG, task: 'tap something', autoExecute: true, maxSteps: 5, session })
 
     expect(result.status).toBe('awaiting_review')
-    expect(callCount()).toBe(3)
-    expect(result.steps.map((step) => step.failureClass)).toEqual([
-      'device_timeout',
-      'device_timeout',
-      'device_timeout',
-    ])
+    expect(callCount()).toBe(1)
+    expect(result.steps.map((step) => step.failureClass)).toEqual(['device_timeout'])
+    expect(result.failureClass).toBe('device_write_unknown')
+    expect(session.events.at(-1)).toMatchObject({ status: 'awaiting_review', failureClass: 'device_write_unknown' })
   })
 
-  it('retries a device io failure and feeds it back into the next model step', async () => {
-    // `unsupported_action` cannot be produced through createAgentRunner:
-    // validateAction() rewrites `call_api` to `take_over` before toolRegistry
-    // sees it (actionValidation.ts:160). `device_io` is the other class on the
-    // whitelist, so this pins that the swap did not narrow it away.
+  it('replans after an explicit pre-dispatch failure and includes it in the next request', async () => {
     const device = fakeDevice()
     vi.mocked(device.execute).mockRejectedValueOnce(
-      new DeviceBackendError('tap failed: stale coordinates'),
+      new DeviceBackendError('tap failed: stale coordinates', 'io', undefined, 'not_sent'),
     )
     const client = sequentialClient([
       '{"action":"tap","x":1,"y":2}',
@@ -1516,7 +1605,7 @@ describe('failure classification and retry budget', () => {
     })
 
     expect(result.status).toBe('done')
-    expect(result.steps.map((step) => step.failureClass)).toEqual(['device_io', undefined])
+    expect(result.steps.map((step) => step.failureClass)).toEqual(['device_not_sent', undefined])
     expect(client.completeAction).toHaveBeenLastCalledWith(
       expect.objectContaining({
         promptContext: expect.stringContaining('tap failed: stale coordinates'),
@@ -1540,11 +1629,15 @@ describe('failure classification and retry budget', () => {
 
   it('reports loop_guard without marking a step as failed', async () => {
     const repeated = '{"action":"tap","x":1,"y":2}'
+    const session = createAgentSession('loop')
     const result = await createAgentRunner({
       device: fakeDevice(),
       client: sequentialClient([repeated]),
-    }).run({ modelConfig: MODEL_CONFIG, task: 'loop', autoExecute: true, maxSteps: 6 })
+    }).run({ modelConfig: MODEL_CONFIG, task: 'loop', autoExecute: true, maxSteps: 6, session })
 
+    expect(session.turns.at(-1)?.status).toBe('awaiting_review')
+    expect(session.turns.at(-1)?.success).toBeUndefined()
+    expect(session.actionOutcomes).toEqual([true, true, true])
     expect(result.status).toBe('loop_guard')
     expect(result.steps.every((step) => step.failureClass === undefined)).toBe(true)
   })

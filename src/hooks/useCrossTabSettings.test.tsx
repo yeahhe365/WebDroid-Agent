@@ -16,6 +16,7 @@ function storageEvent(value: unknown, key = KEY) {
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
 })
 
 describe('useCrossTabSettings', () => {
@@ -27,6 +28,25 @@ describe('useCrossTabSettings', () => {
 
     expect(apply).toHaveBeenCalledTimes(1)
     expect(apply.mock.calls[0][0].themeMode).toBe('dark')
+  })
+
+  it('ignores stale queued events and writes from session storage', () => {
+    const apply = vi.fn()
+    renderHook(() => useCrossTabSettings(DEFAULT_SETTINGS, apply))
+    const first = JSON.stringify({ ...DEFAULT_SETTINGS, maxSteps: 30 })
+    const latest = JSON.stringify({ ...DEFAULT_SETTINGS, maxSteps: 31 })
+    const local = { getItem: () => latest }
+    vi.stubGlobal('localStorage', local)
+    function dispatch(storageArea: object, newValue: string) {
+      const event = new StorageEvent('storage', { key: KEY, newValue })
+      Object.defineProperty(event, 'storageArea', { value: storageArea })
+      window.dispatchEvent(event)
+    }
+    dispatch(local, first)
+    dispatch({ getItem: () => first }, first)
+    expect(apply).not.toHaveBeenCalled()
+    dispatch(local, latest)
+    expect(apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ maxSteps: 31 }))
   })
 
   it('ignores storage events for other keys', () => {

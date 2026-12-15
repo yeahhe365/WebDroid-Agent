@@ -41,6 +41,31 @@ describe('withModelRequestTimeout', () => {
     await expect(request).rejects.not.toBeInstanceOf(OpenAiClientError)
   })
 
+  it.each([0, 500])('does not start already-cancelled work with timeout %i', async timeoutMs => {
+    const run = vi.fn(async () => 'unexpected')
+    const signal = AbortSignal.abort()
+    await expect(withModelRequestTimeout(run, { timeoutMs, signal })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('stops waiting when a transport ignores cancellation and resolves late', async () => {
+    vi.useFakeTimers()
+    const result = withModelRequestTimeout(
+      () => new Promise(resolve => setTimeout(() => resolve('stale'), 100)),
+      { timeoutMs: 10 },
+    ).catch(error => error)
+    await vi.advanceTimersByTimeAsync(20)
+    const outcome = await Promise.race([result, Promise.resolve('still pending')])
+    expect(outcome).toBeInstanceOf(OpenAiClientError)
+  })
+
+  it.each([0, 500])('rejects a late successful response after Stop with timeout %i', async timeoutMs => {
+    const controller = new AbortController()
+    const pending = withModelRequestTimeout(async () => 'stale', { timeoutMs, signal: controller.signal })
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
   it('returns the run result and clears the timer', async () => {
     await expect(
       withModelRequestTimeout(async () => 'ok', { timeoutMs: 10 }),

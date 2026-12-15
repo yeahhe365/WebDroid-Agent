@@ -1,4 +1,4 @@
-import type { DeviceScreenTree, ScreenTreeNode } from '../adapters/uiAutomator'
+import type { DeviceScreenTree, ScreenTreeBounds, ScreenTreeNode } from '../adapters/uiAutomator'
 
 /**
  * Why a ref from an earlier step cannot be used against the latest dump.
@@ -12,7 +12,15 @@ import type { DeviceScreenTree, ScreenTreeNode } from '../adapters/uiAutomator'
  *   retained dump contains it any more — it is older than the `historyLimit` window, so its centres
  *   were evicted and it cannot be positioned against the latest dump.
  */
-export type StaleCause = 'ref_unknown' | 'ref_retired' | 'element_moved' | 'ref_not_in_snapshot'
+export type StaleCause =
+  | 'ref_unknown'
+  | 'ref_retired'
+  | 'element_moved'
+  | 'ref_not_in_snapshot'
+  | 'screen_changed'
+  | 'element_ambiguous'
+  | 'bounds_unavailable'
+  | 'element_disabled'
 
 /** Result of translating a ref into a node of the latest dump. */
 export type ElementRefResolution =
@@ -31,7 +39,7 @@ export type ElementRefResolution =
  */
 export const REF_PROMPT_HINT = [
   'Element refs (e1, e2, …) stay the same across steps while the element is still on screen, so name elements by ref instead of by node index or pixel centre.',
-  'A ref expires when its element disappears or moves; if a tool reports a stale ref, read the screen tree again and use the new ref instead of retrying the old one.',
+  'Before acting, the current screen is checked again. A stale, missing, moved, ambiguous, disabled, or unplaced target expires and must be read again.',
 ].join(' ')
 
 const DEFAULT_MAX_SHIFT_RATIO = 0.02
@@ -110,7 +118,7 @@ export class ElementRefStabilizer {
   /** Registers a dump and returns the ref of each node index in it. */
   next(tree: DeviceScreenTree): ReadonlyMap<number, string> {
     this.dumpCount += 1
-    const nodes = tree?.nodes ?? []
+    const nodes = (tree?.nodes ?? []).map(copyNode)
     const views = buildViews(nodes)
     const viewsByKey = groupViewsByKey(views)
     const tolerance = screenShortSide(nodes) * this.maxShiftRatio
@@ -155,7 +163,7 @@ export class ElementRefStabilizer {
       this.dumps.shift()
     }
     this.pruneRecords()
-    return refsByIndex
+    return new Map(refsByIndex)
   }
 
   /** Resolves a ref against the latest registered dump. */
@@ -172,11 +180,17 @@ export class ElementRefStabilizer {
     const key = ref.trim()
     const entry = latest.entries.get(key)
     if (entry !== undefined) {
+      if (!entry.position.known || !entry.node.bounds || !isValidBounds(entry.node.bounds)) {
+        return staleCause(ref, 'bounds_unavailable')
+      }
+      if (entry.node.enabled === false) {
+        return staleCause(ref, 'element_disabled')
+      }
       const record = this.records.get(key)
       return {
         status: 'ok',
         ref: key,
-        node: entry.node,
+        node: copyNode(entry.node),
         center: { x: entry.position.x, y: entry.position.y },
         // The ref predates this dump: the model saw it on an earlier screen, the element held still.
         relocated: record !== undefined && record.bornAt < latest.number,
@@ -191,6 +205,105 @@ export class ElementRefStabilizer {
       return staleCause(ref, 'element_moved')
     }
     return staleCause(ref, 'ref_retired')
+  }
+
+  /**
+   * Resolves a ref from a particular model snapshot against a freshly read tree without mutating
+   * this run's ref history. A target must still be unique, in the same package, nearby, and in the
+   * same labelled context unless most of the screen stayed stationary.
+   */
+  resolveAgainst(
+    ref: string,
+    sourceTree: DeviceScreenTree,
+    sourceRefs: ReadonlyMap<number, string>,
+    currentTree: DeviceScreenTree,
+  ): ElementRefResolution {
+    const latest = this.latestDump
+    const key = ref.trim()
+    if (!latest?.entries.has(key)) {
+      return staleCause(ref, 'ref_unknown')
+    }
+
+    const sourceIndexes = [...sourceRefs.entries()]
+      .filter(([, value]) => value === key)
+      .map(([index]) => index)
+    if (sourceIndexes.length !== 1) {
+      return staleCause(ref, sourceIndexes.length > 1 ? 'element_ambiguous' : 'ref_retired')
+    }
+    const sourceViews = buildViews(sourceTree.nodes ?? [])
+    const sourceMatches = sourceViews.filter((view) => view.index === sourceIndexes[0])
+    if (sourceMatches.length !== 1 || !sourceMatches[0].identifiable) {
+      return staleCause(ref, 'ref_retired')
+    }
+    // An adapter may reuse the same tree object for a later screen. A caller's
+    // mutable tree or ref map must never retarget an already issued ref.
+    const issued = this.records.get(key)
+    const target = sourceMatches[0]
+    if (!issued || issued.key !== target.key) return staleCause(ref, 'ref_retired')
+    if (!target.node.bounds || !isValidBounds(target.node.bounds)) {
+      return staleCause(ref, 'bounds_unavailable')
+    }
+    if (target.node.enabled === false) return staleCause(ref, 'element_disabled')
+    if (centerDistance(issued.position, target.position) > latest.tolerance) {
+      return staleCause(ref, 'element_moved')
+    }
+
+    const currentViews = buildViews(currentTree.nodes ?? [])
+    const currentViewsByKey = groupViewsByKey(currentViews)
+    const currentPackage = firstPackageName(currentTree.nodes ?? [])
+    const sourcePackage = firstPackageName(sourceTree.nodes ?? [])
+    if (!samePackage(issued.packageName, sourcePackage) || !samePackage(sourcePackage, currentPackage)) {
+      return staleCause(ref, 'screen_changed')
+    }
+
+    const tolerance = Math.min(
+      screenShortSide(sourceTree.nodes ?? []),
+      screenShortSide(currentTree.nodes ?? []),
+    ) * this.maxShiftRatio
+    const stationary = isStationary(sourceViews, currentViews, tolerance)
+    const source = createDumpRecord(sourceViews, sourcePackage, tolerance, sourceRefs)
+    const candidateMatches = currentViews.filter(
+      (view) => carriedRef(view, source, currentViewsByKey, stationary, tolerance) === key,
+    )
+    if (candidateMatches.length !== 1) {
+      const candidates = currentViewsByKey.get(sourceMatches[0].key)
+      if (candidates && candidates.length > 1) {
+        return staleCause(ref, 'element_ambiguous')
+      }
+      if (candidates?.length === 1 && !candidates[0].position.known) {
+        return staleCause(ref, 'bounds_unavailable')
+      }
+      if (candidates?.length === 1 && centerDistance(sourceMatches[0].position, candidates[0].position) > tolerance) {
+        return staleCause(ref, 'element_moved')
+      }
+      return staleCause(ref, 'ref_retired')
+    }
+
+    const view = candidateMatches[0]
+    if (view.node.enabled === false) {
+      return staleCause(ref, 'element_disabled')
+    }
+    if (!view.position.known || !view.node.bounds || !isValidBounds(view.node.bounds)) {
+      return staleCause(ref, 'bounds_unavailable')
+    }
+    return {
+      status: 'ok',
+      ref: key,
+      node: view.node,
+      center: { x: view.position.x, y: view.position.y },
+      relocated: sourceMatches[0].index !== view.index ||
+        centerDistance(sourceMatches[0].position, view.position) > 0,
+    }
+  }
+
+  /** Return the original nodes and refs together without exposing mutable history. */
+  latestSnapshot() {
+    const latest = this.latestDump
+    if (!latest) return undefined
+    return {
+      screenTree: { nodes: latest.views.map((view) => copyNode(view.node)) },
+      screenRefs: new Map(latest.refsByIndex),
+    }
   }
 
   private get latestDump(): DumpRecord | undefined {
@@ -216,6 +329,38 @@ export class ElementRefStabilizer {
       }
     }
   }
+}
+
+function createDumpRecord(
+  views: NodeView[],
+  packageName: string | undefined,
+  tolerance: number,
+  refsByIndex: ReadonlyMap<number, string>,
+): DumpRecord {
+  const viewsByKey = groupViewsByKey(views)
+  const entries = new Map<string, { node: ScreenTreeNode; position: NodePosition }>()
+  for (const view of views) {
+    const ref = refsByIndex.get(view.index)
+    if (ref) entries.set(ref, { node: view.node, position: view.position })
+  }
+  return {
+    number: 0,
+    ...(packageName === undefined ? {} : { packageName }),
+    tolerance,
+    views,
+    viewsByKey,
+    refsByIndex: new Map(refsByIndex),
+    entries,
+  }
+}
+
+function copyNode(node: ScreenTreeNode): ScreenTreeNode {
+  return node.bounds ? { ...node, bounds: { ...node.bounds } } : { ...node }
+}
+
+function isValidBounds(bounds: ScreenTreeBounds): boolean {
+  return [bounds.left, bounds.top, bounds.right, bounds.bottom].every(Number.isFinite) &&
+    bounds.left >= 0 && bounds.top >= 0 && bounds.right > bounds.left && bounds.bottom > bounds.top
 }
 
 function staleCause(ref: string, cause: StaleCause): ElementRefResolution {

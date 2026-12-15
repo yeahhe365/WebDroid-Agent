@@ -1,6 +1,5 @@
 .screenshot-modal {
   align-items: center;
-  animation: screenshot-modal-in 250ms var(--ease-out-expo);
   background: var(--overlay);
   bottom: 0;
   display: flex;
@@ -13,50 +12,35 @@
   z-index: var(--z-lightbox);
 }
 
-@keyframes screenshot-modal-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
 .screenshot-modal-panel {
-  animation: screenshot-panel-in 350ms var(--ease-out-expo);
   background: var(--phone-screen);
-  border: 1px solid var(--border-strong);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-elevated), var(--shadow-accent-sm);
+  box-shadow: var(--shadow-elevated);
   display: grid;
   gap: var(--space-5);
-  max-height: 92vh;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: min(92dvh, calc(100dvh - var(--space-10)));
   max-width: min(92vw, 1200px);
   padding: var(--space-5);
   width: 100%;
-}
-
-@keyframes screenshot-panel-in {
-  from {
-    opacity: 0;
-    transform: scale(0.95);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
 }
 
 .screenshot-modal-header {
   align-items: center;
   color: var(--modal-text);
   display: flex;
-  gap: var(--space-5);
+  gap: var(--space-3);
   justify-content: space-between;
   min-width: 0;
 }
 
+.screenshot-modal-header > div:first-child {
+  min-width: 0;
+}
+
 .screenshot-modal-header strong {
+  color: var(--modal-text);
   display: block;
   font-size: var(--text-md);
   max-width: min(54vw, 600px);
@@ -66,7 +50,8 @@
 }
 
 .screenshot-modal-header small {
-  color: var(--text-soft);
+  color: rgba(255, 255, 255, 0.74);
+  font: var(--text-xs)/1.5 var(--mono);
 }
 
 .screenshot-modal-close {
@@ -74,13 +59,14 @@
   border-color: rgba(255, 255, 255, 0.12);
   color: var(--modal-text);
   flex: 0 0 auto;
-  height: 34px;
-  transition: background var(--duration-normal) var(--ease-productive), transform var(--duration-fast) var(--ease-spring);
-  width: 34px;
+  min-height: 36px;
+  padding: 0;
+  width: 36px;
 }
 
 .screenshot-modal-close:hover:not(:disabled) {
-  transform: scale(1.08);
+  background: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.22);
 }
 
 .screenshot-modal-toolbar,
@@ -88,7 +74,7 @@
   align-items: center;
   display: flex;
   gap: var(--space-3);
-  min-width: 0;
+  flex-shrink: 0;
 }
 
 .screenshot-modal-zoom-controls {
@@ -130,8 +116,12 @@
 }
 
 .screenshot-modal-viewport {
-  height: calc(92vh - 86px);
+  background: rgba(255, 255, 255, 0.045);
+  border-radius: var(--radius-md);
+  container-type: size;
+  display: flex;
   overflow: auto;
+  overscroll-behavior: contain;
   text-align: center;
 }
 
@@ -139,8 +129,8 @@
   background: var(--phone-screen);
   border-radius: var(--radius-md);
   display: block;
-  margin: 0 auto;
-  max-width: none;
+  flex: none;
+  margin: auto;
   object-fit: contain;
   transition: height 80ms var(--ease-productive);
   width: auto;
@@ -153,7 +143,8 @@
 
   .screenshot-modal-panel {
     gap: var(--space-4);
-    max-height: calc(100dvh - 20px);
+    height: calc(100dvh - 32px);
+    max-width: 100%;
     padding: var(--space-4);
   }
 
@@ -176,10 +167,6 @@
   .screenshot-modal-zoom-controls span {
     flex-basis: 42px;
   }
-
-  .screenshot-modal-viewport {
-    height: calc(100dvh - 80px);
-  }
 }
 
 @media (max-width: 380px) {
@@ -199,9 +186,5 @@
 
   .screenshot-modal-zoom-controls {
     flex: 0 0 auto;
-  }
-
-  .screenshot-modal-viewport {
-    height: calc(100dvh - 126px);
   }
 }

@@ -1,41 +1,44 @@
 .home-device-tool-actions {
   display: grid;
   gap: var(--space-2);
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  min-width: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
-.home-device-tool-button {
-  justify-content: flex-start;
+.home-device-tool-button.secondary {
+  align-items: start;
+  font-size: var(--text-xs);
   min-width: 0;
-  padding: 0 var(--space-3);
-  text-align: left;
+  background: var(--panel-bg);
+  padding: var(--space-3) var(--space-1);
 }
 
 .home-device-tool-title {
   align-items: center;
   display: flex;
   gap: var(--space-2);
-  min-width: 0;
-  width: 100%;
-}
-
-.home-device-tool-title > span:last-child {
+  line-height: var(--leading-snug);
   min-width: 0;
   overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.home-device-tool-button .home-device-tool-title {
+  flex-direction: column;
+}
+
+.home-device-tool-button:disabled {
+  background: var(--subtle-bg);
+  color: var(--text-soft);
+  opacity: 1;
+}
+
+.home-device-tool-button:disabled .home-device-tool-icon {
+  color: var(--text-soft);
 }
 
 .home-device-tool-icon {
-  align-items: center;
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-soft-border);
-  border-radius: var(--radius-md);
-  color: var(--accent-soft-text);
-  display: inline-flex;
-  flex: 0 0 auto;
-  height: 26px;
-  justify-content: center;
-  width: 26px;
+  color: var(--accent);
+  display: flex;
 }
 
 .home-device-doctor-results {
@@ -44,50 +47,33 @@
 
 .home-device-options-panel {
   display: grid;
-  gap: var(--space-2);
+  margin-top: calc(-1 * var(--space-2));
 }
 
-.home-device-options-panel .toggle span {
+.home-device-options-panel > * {
   align-items: center;
   display: flex;
-  gap: var(--space-2);
-  min-width: 0;
+  gap: var(--space-3);
+  justify-content: space-between;
+  min-height: 46px;
+  padding-block: var(--space-2);
+}
+
+.home-device-options-panel > * + * {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.home-device-options-panel .toggle {
+  flex-direction: row-reverse;
   overflow-wrap: anywhere;
 }
 
 .home-device-options-panel .config-inline-field {
-  align-items: center;
-  display: flex;
-  /* A label plus a 6.5rem select need ~12rem. Wrapping the field onto two
-     lines beats letting the label collapse into one character per line. */
   flex-wrap: wrap;
-  gap: var(--space-2);
-  justify-content: space-between;
-  min-width: 0;
-}
-
-.home-device-options-panel .config-inline-field label {
-  color: var(--text-muted);
-  /* Chinese wraps between any two characters, so a shrinkable label turned
-     「安全策略强度」 into a vertical stack of single characters. */
-  flex: 0 0 auto;
-  font-size: var(--font-size-sm);
-  white-space: nowrap;
 }
 
 .home-device-options-panel .config-inline-field select {
-  background: var(--surface-sunken);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  color: var(--text);
-  flex: 0 0 auto;
-  font: inherit;
   min-width: 6.5rem;
-  padding: 0.15rem 0.4rem;
+  padding: var(--space-1-5) var(--space-2);
+  width: auto;
 }
-
-.home-device-options-panel .toggle svg {
-  color: var(--accent);
-  flex: 0 0 auto;
-}
-

@@ -3,12 +3,8 @@ import type { DeviceScreenTree, ScreenTreeNode } from '../adapters/uiAutomator'
 /**
  * How much of the screen the UI tree actually describes.
  *
- * The agent always gets both the screenshot and the tree, so this does not
- * decide whether to look at the screen; it decides how much of the tree is
- * worth spending tokens on, and whether the model must be warned that the tree
- * is a partial picture. A tree with unlabeled controls or with a large blank
- * region (a canvas, a map, a page that renders into a WebView the dump cannot
- * read) is exactly the case where trusting node bounds alone goes wrong.
+ * The quality controls the prompt budget and the warning about missing data.
+ * Only an adequate tree can be considered for a text-only request.
  */
 export type TreeQuality = 'adequate' | 'partial' | 'unusable'
 
@@ -31,6 +27,11 @@ export const TREE_BLIND_AREA_RATIO = 0.2
 export const TREE_NAMED_INSIDE_MIN = 3
 /** A tree with four or more controls where at most a third are named is missing labels. */
 export const TREE_UNLABELED_SHARE = 3
+
+/** Ref-only prompts require several named, bounded targets to avoid guessing. */
+export const TREE_ONLY_MIN_ACTIONABLE_NODES = 3
+
+const VISION_DEPENDENT_TASK = /(?:\b(?:images?|screenshots?|photos?|pictures?|icons?|charts?|graphs?|diagrams?|maps?|canvas|qr(?:\s+code)?|captcha|colou?rs?|visual(?:ly)?|appearance|look(?:s|ing)? like)\b|图片|图像|图标|照片|截图|图表|走势图|曲线|地图|画布|二维码|验证码|颜色|视觉|外观|长什么样|看起来)/iu
 
 /**
  * Node budget per quality. A poor tree gets MORE nodes, because the details are
@@ -118,14 +119,69 @@ export function assessTreeQuality(tree?: DeviceScreenTree): TreeQualityCheck {
   if (named.length === 0) {
     return { quality: 'unusable', reason: 'no_text' }
   }
-  if (named.length < TREE_ENOUGH_NAMED || hasBlindArea(nodes)) {
-    return { quality: 'partial', reason: hasBlindArea(nodes) ? 'blind_area' : undefined }
+  const blindArea = hasBlindArea(nodes)
+  if (named.length < TREE_ENOUGH_NAMED || blindArea) {
+    return { quality: 'partial', reason: blindArea ? 'blind_area' : undefined }
   }
   return { quality: 'adequate' }
 }
 
 export function promptNodeLimit(check: TreeQualityCheck) {
   return TREE_PROMPT_NODE_LIMITS[check.quality]
+}
+
+export type TreeOnlyEligibilityInput = {
+  enabled?: boolean
+  tree?: DeviceScreenTree
+  screen?: { width: number; height: number }
+  task: string
+  userMessages?: readonly string[]
+  hasRecalledScreenshots?: boolean
+}
+
+/**
+ * The screenshot stays attached by default. Ref-only requests require an
+ * explicit preference, an adequate tree with several usable targets, and a
+ * task whose user instructions do not depend on visual details.
+ */
+export function canUseTreeOnly({
+  enabled = false,
+  tree,
+  screen,
+  task,
+  userMessages = [],
+  hasRecalledScreenshots = false,
+}: TreeOnlyEligibilityInput): boolean {
+  if (!enabled || !screen || !tree || hasRecalledScreenshots ||
+    !Number.isFinite(screen.width) || !Number.isFinite(screen.height) ||
+    screen.width <= 0 || screen.height <= 0) {
+    return false
+  }
+  if (VISION_DEPENDENT_TASK.test([task, ...userMessages].join('\n'))) {
+    return false
+  }
+  if (tree.nodes.length > TREE_PROMPT_NODE_LIMITS.adequate || assessTreeQuality(tree).quality !== 'adequate') {
+    return false
+  }
+
+  const names = new Set<string>()
+  for (const node of tree.nodes) {
+    if (node.password || /WebView|SurfaceView|TextureView|MapView|Canvas/i.test(node.className ?? '')) {
+      return false
+    }
+    if (!(node.clickable || node.focusable || isEditableNode(node))) continue
+    if (node.enabled === false) return false
+    const name = (node.text?.trim() || node.contentDescription?.trim())?.toLowerCase()
+    const { bounds } = node
+    if (!name || names.has(name) || !bounds ||
+      !(bounds.right > bounds.left && bounds.bottom > bounds.top &&
+        bounds.left >= 0 && bounds.top >= 0 &&
+        bounds.right <= screen.width && bounds.bottom <= screen.height)) {
+      return false
+    }
+    names.add(name)
+  }
+  return names.size >= TREE_ONLY_MIN_ACTIONABLE_NODES
 }
 
 /** One prompt line telling the model how far it may trust the tree, or null when it may. */

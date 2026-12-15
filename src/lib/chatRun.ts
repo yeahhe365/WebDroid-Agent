@@ -6,6 +6,7 @@ export type ChatDisplayItem =
   | {
       type: 'run'
       id: string
+      runId?: string
       turns: AgentTurn[]
     }
 
@@ -23,12 +24,13 @@ export function groupChatItems(items: readonly InteractionStreamItem[]): ChatDis
     }
 
     const last = grouped[grouped.length - 1]
-    if (last?.type === 'run') {
+    if (last?.type === 'run' && last.turns[0].runId === item.turn.runId) {
       last.turns.push(item.turn)
     } else {
       grouped.push({
         type: 'run',
         id: `run-${item.turn.id}`,
+        runId: item.turn.runId ?? `legacy:${item.turn.id}`,
         turns: [item.turn],
       })
     }

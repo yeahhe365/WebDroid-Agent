@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it, vi } from 'vitest'
-import { testModelConnection } from './modelConnectionTest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { testModelConnection, type ModelConnectionTestOptions } from './modelConnectionTest'
 import type { ModelConfig } from './openAiTypes'
 
 const baseConfig: ModelConfig = {
@@ -19,6 +19,10 @@ function jsonResponse(body: unknown, status = 200) {
 }
 
 describe('testModelConnection', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   it('posts a tiny chat completion directly when no proxy is configured', async () => {
     const fetcher = vi.fn(async (_input: string, _init?: RequestInit) => {
       void _input
@@ -65,7 +69,78 @@ describe('testModelConnection', () => {
       baseUrl: baseConfig.baseUrl,
       apiKey: 'sk-test',
       path: '/responses',
+      payload: { max_output_tokens: 16 },
     })
+  })
+
+  it.each([
+    ['HTML', '<!doctype html><title>Login</title>'],
+    ['an empty response', ''],
+    ['unrelated JSON', '{"ok":true}'],
+    ['a different model protocol', '{"candidates":[]}'],
+    ['a malformed result', '{"choices":"no"}'],
+  ])('rejects HTTP 200 with %s', async (_name, body) => {
+    const result = await testModelConnection({
+      fetcher: async () => new Response(body),
+      modelConfig: baseConfig,
+    })
+    expect(result.ok).toBe(false)
+    expect(result.message).toContain('Base URL')
+  })
+
+  it('recognizes an error envelope even with a successful HTTP status', async () => {
+    const result = await testModelConnection({
+      fetcher: async () => jsonResponse({ output: [], error: { message: 'No such model' } }),
+      modelConfig: { ...baseConfig, provider: 'openai' },
+    })
+    expect(result).toEqual({ ok: false, message: 'No such model' })
+  })
+
+  it('accepts an incomplete Responses probe when its tiny token budget was exhausted', async () => {
+    const result = await testModelConnection({
+      fetcher: async () => jsonResponse({
+        status: 'incomplete',
+        incomplete_details: { reason: 'max_output_tokens' },
+        error: null,
+        output: [],
+      }),
+      modelConfig: { ...baseConfig, provider: 'openai' },
+    })
+    expect(result.ok).toBe(true)
+  })
+
+  it('cancels the fetch and resolves even if the transport ignores cancellation', async () => {
+    const controller = new AbortController()
+    const fetcher = vi.fn<NonNullable<ModelConnectionTestOptions['fetcher']>>(
+      () => new Promise(() => {}),
+    )
+    const request = testModelConnection({ fetcher, modelConfig: baseConfig, signal: controller.signal })
+    controller.abort()
+    expect(fetcher.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    expect((await request).ok).toBe(false)
+  })
+
+  it('keeps the timeout active while reading the body', async () => {
+    vi.useFakeTimers()
+    const response = jsonResponse({ choices: [] })
+    const read = vi.spyOn(response, 'json').mockReturnValue(new Promise(() => {}))
+    const request = testModelConnection({
+      fetcher: async () => response,
+      modelConfig: baseConfig,
+      timeoutMs: 25,
+    })
+    await vi.advanceTimersByTimeAsync(30)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(await request).toEqual({ ok: false, message: 'Model connection test timed out after 25ms.' })
+  })
+
+  it('does not start a request after the test was cancelled', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const fetcher = vi.fn(async () => jsonResponse({ choices: [] }))
+    const result = await testModelConnection({ fetcher, modelConfig: baseConfig, signal: controller.signal })
+    expect(result.ok).toBe(false)
+    expect(fetcher).not.toHaveBeenCalled()
   })
 
   it('returns the provider error without throwing', async () => {

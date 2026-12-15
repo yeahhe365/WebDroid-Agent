@@ -78,6 +78,19 @@ describe('useHotkeys', () => {
     expect(event.defaultPrevented).toBe(true)
   })
 
+  it('ignores composition, AltGr, auto-repeat and keys handled by another control', () => {
+    const handler = vi.fn()
+    renderHook(() => useHotkeys([{ handler, key: 'b', metaOrCtrl: true }]))
+    const shortcut = { ctrlKey: true, key: 'b' }
+    fireEvent.keyDown(window, { ...shortcut, isComposing: true })
+    fireEvent.keyDown(window, { ...shortcut, repeat: true })
+    fireEvent.keyDown(window, { ...shortcut, altKey: true })
+    const event = new KeyboardEvent('keydown', { ...shortcut, cancelable: true })
+    event.preventDefault()
+    window.dispatchEvent(event)
+    expect(handler).not.toHaveBeenCalled()
+  })
+
   it('uses the latest handlers without re-registering the listener', () => {
     const first = vi.fn()
     const second = vi.fn()

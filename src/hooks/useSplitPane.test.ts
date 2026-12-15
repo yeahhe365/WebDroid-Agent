@@ -142,6 +142,29 @@ describe('useSplitPane', () => {
     expect(storage.setItem).toHaveBeenLastCalledWith(STORAGE_KEY, '40')
   })
 
+  it('persists a double-click reset across remounts', () => {
+    const storage = memoryStorage('69')
+    const usePane = () => useSplitPane({ defaultSplit: 52, storage, storageKey: STORAGE_KEY })
+    const first = renderHook(usePane)
+    act(() => first.result.current.handleProps.onDoubleClick())
+    first.unmount()
+    const second = renderHook(usePane)
+    expect(second.result.current.isCustom).toBe(false)
+    expect(second.result.current.splitPercent).toBe(52)
+  })
+
+  it('ignores other fingers and ends a cancelled drag', () => {
+    const { result } = renderHook(() => useSplitPane({ defaultSplit: 52 }))
+    result.current.containerRef.current = stubContainer()
+    act(() => result.current.handleProps.onPointerDown(pointerDown(520)))
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointermove', { clientX: 700, pointerId: 2 }))
+      window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 }))
+      window.dispatchEvent(new PointerEvent('pointermove', { clientX: 640, pointerId: 1 }))
+    })
+    expect(result.current.isCustom).toBe(false)
+  })
+
   it('ignores unusable stored values', () => {
     const { result } = renderHook(() =>
       useSplitPane({

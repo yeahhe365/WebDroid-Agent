@@ -1,10 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as vault from './secretVault'
 import {
   customToolDescriptors,
   loadCustomToolDefinitions,
   loadSecretRecords,
   normalizeCustomToolDefinitions,
   normalizeSecretRecords,
+  parseCustomToolDefinitionsJson,
+  parseSecretRecordsJson,
   resolveCustomTool,
   resolveSecretValue,
   saveCustomToolDefinitions,
@@ -20,6 +23,52 @@ function memoryStorage(initial: Record<string, string>) {
 }
 
 describe('agent resources', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('rejects malformed edits atomically while keeping legacy reads tolerant', () => {
+    const record = { id: 'fixture', label: 'Fixture', value: 'value' }
+    const tool = { name: 'fixture', description: 'Test', result: 'ok' }
+    const secrets = JSON.stringify([record, record])
+    const tools = JSON.stringify([tool, { ...tool, name: '' }])
+    const storage = memoryStorage({
+      'webdroid-agent-secrets': secrets,
+      'webdroid-agent-custom-tools': tools,
+    })
+    expect(loadSecretRecords(storage)).toEqual([record])
+    expect(loadCustomToolDefinitions(storage)).toEqual([tool])
+    expect(() => parseSecretRecordsJson(secrets)).toThrow(TypeError)
+    expect(() => parseCustomToolDefinitionsJson(tools)).toThrow(TypeError)
+    expect(() => parseCustomToolDefinitionsJson('{}')).toThrow(TypeError)
+    expect(parseSecretRecordsJson('[]')).toEqual([])
+    expect(parseCustomToolDefinitionsJson('[]')).toEqual([])
+  })
+
+  it('skips superseded saves even if an earlier write is still preparing its value', async () => {
+    const storage = { getItem: () => null, setItem: vi.fn() }
+    const item = { id: 'example', label: 'Example', value: 'first' }
+    let finish!: (ids: string[]) => void
+    const deferred = new Promise<string[]>((resolve) => { finish = resolve })
+    const encrypt = vi.spyOn(vault, 'encryptSecretValues').mockReturnValueOnce(deferred)
+    const first = saveSecretRecords([item], storage)
+    await vi.waitFor(() => expect(encrypt).toHaveBeenCalledOnce())
+    const second = saveSecretRecords([{ ...item, value: 'second' }], storage)
+    const clear = saveSecretRecords([], storage)
+    finish([])
+
+    await expect(Promise.all([first, second, clear])).resolves.toEqual([false, false, true])
+    expect(storage.setItem).toHaveBeenCalledExactlyOnceWith('webdroid-agent-secrets', '[]')
+  })
+
+  it('recovers after a failed asynchronous save without replacing stored data', async () => {
+    const storage = { getItem: () => null, setItem: vi.fn() }
+    vi.spyOn(vault, 'encryptSecretValues').mockRejectedValueOnce(new Error('Unavailable'))
+    const item = { id: 'example', label: 'Example', value: 'first' }
+    await expect(saveSecretRecords([item], storage)).resolves.toBe(false)
+    expect(storage.setItem).not.toHaveBeenCalled()
+    await expect(saveSecretRecords([], storage)).resolves.toBe(true)
+    expect(storage.setItem).toHaveBeenCalledOnce()
+  })
+
   it('normalizes secrets and exposes prompt-safe descriptors', () => {
     const records = normalizeSecretRecords([
       { id: 'gmail_password', label: 'Gmail password', value: 'secret' },

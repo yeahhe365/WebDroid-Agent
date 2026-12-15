@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { DeviceBackendError } from './deviceTypes'
-import { retryDeviceOperation, withTimeout } from './deviceRetry'
+import { retryDeviceOperation, withTimeout, writeDeviceOnce } from './deviceRetry'
 
 describe('withTimeout', () => {
   it('resolves when the operation settles in time', async () => {
@@ -124,5 +124,46 @@ describe('DeviceBackendError.kind', () => {
     const never = () => new Promise<string>(() => {})
     const error = await withTimeout(never, 5, 'device command').catch((caught) => caught)
     expect((error as Error).message).toBe('device command timed out after 5ms.')
+  })
+})
+
+describe('writeDeviceOnce', () => {
+  it('never retries a write whose acknowledgement is missing', async () => {
+    let attempts = 0
+    const error = await writeDeviceOnce(async () => {
+      attempts += 1
+      throw new Error('USB disconnected')
+    }, 'Tap').catch((caught) => caught)
+    expect(attempts).toBe(1)
+    expect(error).toMatchObject({ writeOutcome: 'unknown', kind: 'io' })
+    expect((error as Error).message).not.toContain('USB disconnected')
+  })
+
+  it('stops outer retry machinery even when a single write times out', async () => {
+    const write = vi.fn<() => Promise<never>>(() => new Promise(() => {}))
+    const recover = vi.fn()
+    await expect(retryDeviceOperation(() => writeDeviceOnce(write, 'Tap', undefined, 5), {
+      label: 'tap', retryDelaysMs: [0], recover, recoverAfterAttempt: 1,
+    })).rejects.toMatchObject({ writeOutcome: 'unknown', kind: 'timeout' })
+    expect(write).toHaveBeenCalledOnce()
+    expect(recover).not.toHaveBeenCalled()
+  })
+
+  it('tags a disconnected preflight as definitely unsent', async () => {
+    let attempts = 0
+    const error = await writeDeviceOnce(async () => {
+      attempts++
+      throw new DeviceBackendError('Connect an Android device first.', 'io', 'device-not-connected', 'not_sent')
+    }, 'Tap').catch((caught) => caught)
+    expect(attempts).toBe(1)
+    expect(error).toMatchObject({ writeOutcome: 'not_sent', code: 'device-not-connected' })
+  })
+
+  it('does not invoke a write operation when already aborted', async () => {
+    const operation = vi.fn(async () => true)
+    const controller = new AbortController()
+    controller.abort()
+    await expect(writeDeviceOnce(operation, 'Tap', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(operation).not.toHaveBeenCalled()
   })
 })

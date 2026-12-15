@@ -1,0 +1,8 @@
+.result-lists { overflow-wrap: anywhere; }
+.result-lists summary { cursor: pointer; font-weight: 600; color: var(--accent); }
+.result-lists .result-delete { color: var(--danger); }
+.result-added { color: var(--primary); }
+.result-lists details { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--subtle-bg); }
+.result-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; max-height: 34dvh; overflow: auto; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-bg); }
+.result-lists label { display: grid; gap: 6px; }
+.result-lists :is(select, input) { width: 100%; }

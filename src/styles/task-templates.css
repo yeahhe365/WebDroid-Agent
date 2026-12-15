@@ -1,0 +1,110 @@
+.chat-template-panel {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.chat-template-panel-head,
+.chat-template-editor-actions {
+  align-items: center;
+  display: flex;
+  gap: var(--space-2);
+  justify-content: space-between;
+}
+
+.chat-template-panel-head h2 {
+  font-size: var(--text-xl);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.chat-template-list,
+.chat-template-editor {
+  display: grid;
+  gap: var(--space-3);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.chat-template-list li {
+  align-items: center;
+  background: var(--subtle-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  display: flex;
+  gap: var(--space-1);
+  min-width: 0;
+  padding-right: var(--space-2);
+}
+
+.chat-template-delete-confirm {
+  align-items: center;
+  display: flex;
+  gap: var(--space-1);
+}
+
+.chat-template-use {
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  display: grid;
+  flex: 1;
+  gap: 3px;
+  min-width: 0;
+  padding: var(--space-2-5);
+  text-align: left;
+}
+
+.chat-template-use:hover strong {
+  color: var(--accent-soft-text);
+}
+
+.chat-template-use strong,
+.chat-template-use span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-template-use span,
+.chat-template-panel p,
+.chat-template-preview {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-relaxed);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.chat-template-panel [role="alert"] {
+  color: var(--danger);
+}
+
+.chat-template-editor label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.chat-template-editor-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.chat-template-preview {
+  background: var(--subtle-bg);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2);
+  white-space: pre-wrap;
+}
+
+@media (max-width: 520px) {
+  .chat-template-list li:has(.chat-template-delete-confirm) {
+    align-items: stretch;
+    flex-direction: column;
+    padding-right: 0;
+  }
+
+  .chat-template-delete-confirm {
+    justify-content: flex-end;
+    padding: 0 var(--space-2) var(--space-2);
+  }
+}

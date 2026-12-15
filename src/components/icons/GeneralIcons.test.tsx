@@ -17,15 +17,14 @@ describe('GeneralIcons', () => {
     expect(paths.length).toBe(3)
   })
 
-  it('renders IconSidebarToggle with 2 lines', () => {
+  it('renders IconSidebarToggle with a sidebar divider', () => {
     const { container } = render(<IconSidebarToggle size={18} strokeWidth={2} />)
     const svg = container.querySelector('svg')
     expect(svg).not.toBeNull()
     expect(svg?.getAttribute('width')).toBe('18')
-    const lines = container.querySelectorAll('line')
-    expect(lines.length).toBe(2)
-    expect(lines[0]?.getAttribute('y1')).toBe('8')
-    expect(lines[1]?.getAttribute('y1')).toBe('16')
+    expect(svg?.querySelector('rect')?.getAttribute('width')).toBe('18')
+    expect(svg?.querySelector('path')?.getAttribute('d')).toBe('M9 4v16')
+    expect(svg?.getAttribute('aria-hidden')).toBe('true')
   })
 
   it('renders IconThinking with 1024 viewBox', () => {

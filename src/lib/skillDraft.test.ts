@@ -61,6 +61,25 @@ describe('skill drafting', () => {
     ).toBeNull()
   })
 
+  it('rejects secrets in task titles and application names', () => {
+    expect(draftSkill({
+      task: 'Use password hunter2 in Settings',
+      steps: steps('launch', 'tap', 'tap'),
+    })).toBeNull()
+    expect(draftSkill({
+      task: 'Open a normal screen',
+      steps: steps('launch', 'tap', 'tap').map((step, index) =>
+        index === 0 ? { ...step, app: 'PIN code 123456' } : step),
+    })).toBeNull()
+  })
+
+  it('checks credentials before shortening a step', () => {
+    expect(draftSkill({
+      task: 'Open a normal screen',
+      steps: [...steps('launch', 'tap'), { action: 'tap', summary: `${'A'.repeat(143)} PIN code 123456` }],
+    })).toBeNull()
+  })
+
   it('has no draft without a task', () => {
     expect(draftSkill({ task: '   ', steps: steps('launch', 'tap', 'tap') })).toBeNull()
   })

@@ -26,15 +26,17 @@ export function DeviceQuickControls({
   return (
     <section
       aria-label={copy.directCommand}
-      className={['device-quick-controls', className].filter(Boolean).join(' ')}
+      className={['device-quick-controls', connected ? 'is-connected' : 'is-disconnected', className].filter(Boolean).join(' ')}
     >
       <div className="direct-text-row">
         <label htmlFor={directTextInputId}>
-          {copy.directText}
+          <span className="visually-hidden">{copy.directText}</span>
           <input
             id={directTextInputId}
             autoComplete="off"
             name="directText"
+            placeholder={copy.phoneInputPlaceholder}
+            disabled={!connected}
             type="text"
             value={directText}
             onChange={(event) => setDirectText(event.target.value)}

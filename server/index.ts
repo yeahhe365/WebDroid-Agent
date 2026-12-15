@@ -242,7 +242,7 @@ function responseHeaders(
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
-    'Permissions-Policy': 'usb=(self), camera=(), microphone=(), geolocation=()',
+    'Permissions-Policy': 'usb=(self), camera=(), microphone=(self), geolocation=()',
     'Content-Security-Policy': contentSecurityPolicy(extraConnectOrigins),
   }
 }

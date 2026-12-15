@@ -119,6 +119,7 @@ export function treeSignature(tree?: DeviceScreenTree): string {
     .map((node) =>
       [
         node.className ?? '',
+        node.packageName ?? '',
         node.resourceId ?? '',
         node.text ?? '',
         node.contentDescription ?? '',
@@ -126,6 +127,12 @@ export function treeSignature(tree?: DeviceScreenTree): string {
           ? `${node.bounds.left},${node.bounds.top},${node.bounds.right},${node.bounds.bottom}`
           : '',
         node.selected ? 's' : '',
+        node.clickable === undefined ? '' : node.clickable ? 'c' : 'n',
+        node.focusable === undefined ? '' : node.focusable ? 'f' : 'n',
+        node.enabled === undefined ? '' : node.enabled ? 'e' : 'd',
+        node.password === undefined ? '' : node.password ? 'p' : 'n',
+        node.checkable === undefined ? '' : node.checkable ? 'c' : 'n',
+        node.checked === undefined ? '' : node.checked ? '1' : '0',
         node.focused ? 'f' : '',
       ].join('~'),
     )

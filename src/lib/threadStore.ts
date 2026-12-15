@@ -1,5 +1,7 @@
 import {
   MAX_THREAD_SCREENSHOT_REFERENCES,
+  completeLegacyThread,
+  isAgentThread,
   type AgentRecalledScreenshot,
   type AgentScreenshotReference,
   type AgentSettingsSnapshot,
@@ -12,6 +14,27 @@ import { compactScreenshotForMemory } from './screenshot'
 import { truncateOptionalRetainedText, truncateRetainedText } from './textRetention'
 
 const DATABASE_NAME = 'webdroid-agent-threads'
+// Notify other open history panels after a commit. No thread data or IDs
+// travel on the channel. Opening or focusing the panel works without it.
+export function historyChannel(name = DATABASE_NAME) {
+  try {
+    return new BroadcastChannel(name)
+  } catch {
+    return undefined
+  }
+}
+
+function historyChanged(name: string) {
+  const channel = historyChannel(name)
+  try {
+    channel?.postMessage(null)
+  } catch {
+    // Notifications are optional. A successful write must remain successful.
+  } finally {
+    channel?.close()
+  }
+}
+
 const DATABASE_VERSION = 2
 const THREAD_STORE = 'threads'
 const THREAD_SUMMARY_STORE = 'threadSummaries'
@@ -39,13 +62,48 @@ export type AgentThreadSummary = {
 }
 
 export type AgentThreadStore = {
-  save(thread: AgentThread): Promise<void>
+  /** Browser policy blocked persistent storage. This store lasts until reload. */
+  readonly unavailableReason?: string
+  save(thread: AgentThread, options?: { replace: true }): Promise<void>
   load(threadId: string): Promise<AgentThread | null>
   loadAll(): Promise<AgentThread[]>
   loadLatest(): Promise<AgentThread | null>
   list(): Promise<AgentThreadSummary[]>
   delete(threadId: string): Promise<void>
   clear(): Promise<void>
+}
+
+export class ThreadConflictError extends Error {
+  draftId?: string
+  constructor() {
+    super('This chat has changed or was deleted in another tab.')
+    this.name = 'ThreadConflictError'
+  }
+}
+
+// A missing row, an unversioned legacy row and a committed revision must all
+// compare differently. Timestamps alone can collide on rapid successive writes.
+type StoredThread = AgentThread & { historyRevision?: string }
+type Revision = { value?: string | null; pending?: Promise<void> }
+const revisions = new WeakMap<AgentThread, Map<object, Revision>>()
+
+function revisionFor(thread: AgentThread, scope: object) {
+  let byStore = revisions.get(thread)
+  if (!byStore) revisions.set(thread, byStore = new Map())
+  let state = byStore.get(scope)
+  if (!state) byStore.set(scope, state = {})
+  return state
+}
+
+function storedRevision(row?: StoredThread) {
+  return row ? row.historyRevision ?? null : undefined
+}
+
+function loadSnapshot(row: StoredThread, scope: object) {
+  const thread: StoredThread = cloneThreadForRuntime(row)
+  delete thread.historyRevision
+  revisionFor(thread, scope).value = storedRevision(row)
+  return thread
 }
 
 export type CreateSettingsSnapshotInput = Omit<AgentSettingsSnapshot, 'modelConfig'> & {
@@ -72,31 +130,40 @@ export function createSettingsSnapshot({
 }
 
 export function createMemoryThreadStore(initialThreads: readonly AgentThread[] = []): AgentThreadStore {
-  const threads = new Map<string, AgentThread>()
+  const scope = {}
+  const threads = new Map<string, StoredThread>()
+  const load = (row: StoredThread) => loadSnapshot(row, scope)
   const summaries = new Map<string, AgentThreadSummary>()
   for (const thread of initialThreads) {
-    const persistedThread = cloneThreadForPersistence(thread)
+    const persistedThread: StoredThread = cloneThreadForPersistence(thread)
+    persistedThread.historyRevision = crypto.randomUUID()
+    revisionFor(thread, scope).value = persistedThread.historyRevision
     threads.set(thread.id, persistedThread)
     summaries.set(thread.id, toThreadSummary(persistedThread))
   }
 
   return {
-    async save(thread) {
-      const persistedThread = cloneThreadForPersistence(thread)
+    async save(thread, options) {
+      const revision = revisionFor(thread, scope)
+      if (!options?.replace && revision.value !== storedRevision(threads.get(thread.id))) {
+        throw new ThreadConflictError()
+      }
+      const persistedThread: StoredThread = cloneThreadForPersistence(thread)
+      revision.value = persistedThread.historyRevision = crypto.randomUUID()
       threads.set(thread.id, persistedThread)
       summaries.set(thread.id, toThreadSummary(persistedThread))
     },
     async load(threadId) {
       const thread = threads.get(threadId)
-      return thread ? cloneThreadForRuntime(thread) : null
+      return thread ? load(thread) : null
     },
     async loadAll() {
-      return sortedThreads([...threads.values()].map(cloneThreadForRuntime))
+      return sortedThreads([...threads.values()].map(load))
     },
     async loadLatest() {
       const [latestSummary] = sortedSummaries([...summaries.values()])
       const latest = latestSummary ? threads.get(latestSummary.id) : undefined
-      return latest ? cloneThreadForRuntime(latest) : null
+      return latest ? load(latest) : null
     },
     async list() {
       return sortedSummaries([...summaries.values()]).map(cloneSummary)
@@ -112,29 +179,72 @@ export function createMemoryThreadStore(initialThreads: readonly AgentThread[] =
   }
 }
 
+// Different handles on the same database must agree on the origin of a
+// snapshot, even if the caller hands a loaded thread to another store.
+const databaseScopes = new WeakMap<IDBFactory, Map<string, object>>()
+
 export function createIndexedDbThreadStore(
   options: {
     indexedDb?: IDBFactory
     databaseName?: string
   } = {},
 ): AgentThreadStore {
-  const indexedDb = options.indexedDb ?? globalThis.indexedDB
+  let indexedDb: IDBFactory
+  try {
+    indexedDb = options.indexedDb ?? globalThis.indexedDB
+  } catch (caught) {
+    // In a sandboxed or storage-disabled browser the property itself can throw.
+    return { ...createMemoryThreadStore(), unavailableReason: String(caught) }
+  }
   const databaseName = options.databaseName ?? DATABASE_NAME
 
   if (!indexedDb) {
-    return createMemoryThreadStore()
+    return {
+      ...createMemoryThreadStore(),
+      unavailableReason: 'IndexedDB unavailable. Chat history is kept only until this page reloads.',
+    }
   }
 
+  let scopes = databaseScopes.get(indexedDb)
+  if (!scopes) databaseScopes.set(indexedDb, scopes = new Map())
+  const scope = scopes.get(databaseName) ?? {}
+  scopes.set(databaseName, scope)
+  const load = (row: StoredThread) => loadSnapshot(row, scope)
+
   return {
-    async save(thread) {
-      const persistedThread = cloneThreadForPersistence(thread)
-      const summary = toThreadSummary(persistedThread)
-      await withDatabase(indexedDb, databaseName, (database) =>
-        runThreadStoresTransaction(database, 'readwrite', (transaction) => {
-          transaction.objectStore(THREAD_STORE).put(persistedThread)
-          transaction.objectStore(THREAD_SUMMARY_STORE).put(summary)
-        }),
-      )
+    async save(thread, options) {
+      // Freeze the payload now. Rapid publications on one mutable session use
+      // the revision from the last successful commit in invocation order.
+      const row: StoredThread = cloneThreadForPersistence(thread)
+      const revision = revisionFor(thread, scope)
+      const next = row.historyRevision = crypto.randomUUID()
+      const commit = async () => {
+        let conflict = false
+        await withDatabase(indexedDb, databaseName, database =>
+          runThreadStoresTransaction(database, 'readwrite', transaction => {
+            const store = transaction.objectStore(THREAD_STORE)
+            const current = store.get(row.id)
+            current.onsuccess = () => {
+              if (!options?.replace && storedRevision(current.result) !== revision.value) {
+                conflict = true
+                return
+              }
+              store.put(row)
+              transaction.objectStore(THREAD_SUMMARY_STORE).put(toThreadSummary(row))
+            }
+          }),
+        )
+        if (conflict) throw new ThreadConflictError()
+        revision.value = next
+        historyChanged(databaseName)
+      }
+      const saving = revision.pending ? revision.pending.then(commit, commit) : commit()
+      revision.pending = saving
+      try {
+        await saving
+      } finally {
+        if (revision.pending === saving) delete revision.pending
+      }
     },
     async load(threadId) {
       const result = await withDatabase(indexedDb, databaseName, (database) =>
@@ -142,7 +252,7 @@ export function createIndexedDbThreadStore(
           store.get(threadId),
         ),
       )
-      return result ? cloneThreadForRuntime(result) : null
+      return isAgentThread(result) ? load(result) : null
     },
     async loadAll() {
       const result = await withDatabase(indexedDb, databaseName, (database) =>
@@ -150,11 +260,11 @@ export function createIndexedDbThreadStore(
           store.getAll(),
         ),
       )
-      return sortedThreads((result ?? []).map(cloneThreadForRuntime))
+      return sortedThreads(result.filter(isAgentThread).map(load))
     },
     async loadLatest() {
       const result = await withDatabase(indexedDb, databaseName, loadLatestThread)
-      return result ? cloneThreadForRuntime(result) : null
+      return result ? load(result) : null
     },
     async list() {
       return withDatabase(indexedDb, databaseName, listThreadSummaries)
@@ -166,6 +276,7 @@ export function createIndexedDbThreadStore(
           transaction.objectStore(THREAD_SUMMARY_STORE).delete(threadId)
         }),
       )
+      historyChanged(databaseName)
     },
     async clear() {
       await withDatabase(indexedDb, databaseName, (database) =>
@@ -174,6 +285,7 @@ export function createIndexedDbThreadStore(
           transaction.objectStore(THREAD_SUMMARY_STORE).clear()
         }),
       )
+      historyChanged(databaseName)
     },
   }
 }
@@ -311,12 +423,11 @@ function loadLatestThread(database: IDBDatabase) {
       const threadRequest = threadStore.get(summary.id)
       threadRequest.onsuccess = () => {
         const result = threadRequest.result as AgentThread | undefined
-        if (result) {
+        if (isAgentThread(result)) {
           resolve(result)
           return
         }
-        // Orphaned summary (thread record missing): continue to the next summary
-        // instead of silently returning null and ignoring valid threads.
+        // A missing or damaged record must not hide older readable threads.
         cursor.continue()
       }
       threadRequest.onerror = () =>
@@ -334,19 +445,14 @@ function backfillThreadSummaries(threadStore: IDBObjectStore, summaryStore: IDBO
       return
     }
 
-    const putRequest = summaryStore.put(toThreadSummary(cursor.value as AgentThread))
-    putRequest.onerror = () => {
-      // Stop the backfill on failure; the migration will surface the error
-      // via the versionchange transaction's abort path rather than looping
-      // silently over an aborted transaction.
-    }
-    if (putRequest.error) {
+    if (!isAgentThread(cursor.value)) {
+      cursor.continue()
       return
     }
-    cursor.continue()
-  }
-  cursorRequest.onerror = () => {
-    // Cursor open failed; allow the outer versionchange transaction to abort.
+    // Reading `error` while the put is pending throws InvalidStateError and
+    // aborts the entire upgrade. IDB aborts the transaction on request failure.
+    const putRequest = summaryStore.put(toThreadSummary(completeLegacyThread(cursor.value)))
+    putRequest.onsuccess = () => cursor.continue()
   }
 }
 
@@ -358,7 +464,7 @@ function sortedThreads(threads: AgentThread[]) {
   return [...threads].sort((left, right) => right.updatedAt - left.updatedAt)
 }
 
-function toThreadSummary(thread: AgentThread): AgentThreadSummary {
+export function toThreadSummary(thread: AgentThread): AgentThreadSummary {
   return {
     id: thread.id,
     title: thread.title,
@@ -370,11 +476,30 @@ function toThreadSummary(thread: AgentThread): AgentThreadSummary {
 }
 
 function cloneSummary(summary: AgentThreadSummary): AgentThreadSummary {
-  return { ...summary }
+  // A legacy summary may already have been written without a title or task.
+  const task = typeof summary.task === 'string' ? summary.task : ''
+  const title = typeof summary.title === 'string' ? summary.title : task
+  return { ...summary, task, title }
 }
 
 function cloneThreadForRuntime(thread: AgentThread): AgentThread {
-  return compactThreadForMemory(cloneValue(thread))
+  return compactThreadForMemory(completeLegacyThread(cloneValue(thread)))
+}
+
+/** A detached copy with the same retention rules as a save followed by a load. */
+export function createHistorySnapshot(thread: AgentThread): AgentThread {
+  const snapshot = cloneThreadForRuntime(cloneThreadForPersistence(thread))
+  const source = revisions.get(thread)
+  if (source) {
+    for (const [scope, revision] of source) {
+      const copy = revisionFor(snapshot, scope)
+      copy.value = revision.value
+      if (revision.pending) {
+        copy.pending = revision.pending.then(() => { copy.value = revision.value }, () => {})
+      }
+    }
+  }
+  return snapshot
 }
 
 function cloneThreadForPersistence(thread: AgentThread): AgentThread {
@@ -383,10 +508,13 @@ function cloneThreadForPersistence(thread: AgentThread): AgentThread {
   )
   const clone: AgentThread = {
     ...thread,
+    ...(thread.deviceBinding ? { deviceBinding: { ...thread.deviceBinding } } : {}),
     deviceState: cloneValue(thread.deviceState),
     visitedPackages: [...thread.visitedPackages],
     visitedActivities: [...thread.visitedActivities],
     actionOutcomes: thread.actionOutcomes.slice(-MAX_PERSISTED_ACTION_OUTCOMES),
+    taskEvidence: cloneValue(thread.taskEvidence ?? []),
+    runs: cloneValue(thread.runs ?? []),
     errorDescriptions: thread.errorDescriptions
       .slice(-MAX_PERSISTED_ERROR_DESCRIPTIONS)
       .map((value) => truncateRetainedText(value, MAX_PERSISTED_EXECUTION_RESULT_CHARS)),
@@ -417,6 +545,8 @@ function cloneThreadForPersistence(thread: AgentThread): AgentThread {
         ...turn,
         action: cloneValue(turn.action),
         executionAction: cloneValue(turn.executionAction),
+        ...(turn.review ? { review: cloneValue(turn.review) } : {}),
+        ...(turn.progress ? { progress: cloneValue(turn.progress) } : {}),
         promptContext: '',
         modelOutput: fullTurnIds.has(turn.id)
           ? truncateRetainedText(turn.modelOutput, MAX_PERSISTED_MODEL_OUTPUT_CHARS)
@@ -489,6 +619,8 @@ function compactThreadEvents(events: AgentThread['events']) {
       return {
         id: event.id,
         type: event.type,
+        ...(event.taskId ? { taskId: event.taskId } : {}),
+        ...(event.runId ? { runId: event.runId } : {}),
         ...(event.turnId ? { turnId: event.turnId } : {}),
         currentApp: event.currentApp,
         deviceState: cloneValue(event.deviceState),
@@ -500,6 +632,8 @@ function compactThreadEvents(events: AgentThread['events']) {
       return {
         id: event.id,
         type: event.type,
+        ...(event.taskId ? { taskId: event.taskId } : {}),
+        ...(event.runId ? { runId: event.runId } : {}),
         turnId: event.turnId,
         actionPreview: event.actionPreview,
         createdAt: event.createdAt,
@@ -617,13 +751,20 @@ function loadLegacyLatestThread(database: IDBDatabase) {
 
     if (!index) {
       const request = store.getAll()
-      request.onsuccess = () => resolve(sortedThreads(request.result as AgentThread[])[0])
+      request.onsuccess = () => resolve(sortedThreads(request.result.filter(isAgentThread))[0])
       request.onerror = () => reject(request.error ?? new Error('Failed to load latest thread.'))
       return
     }
 
     const request = index.openCursor(null, 'prev')
-    request.onsuccess = () => resolve(request.result?.value as AgentThread | undefined)
+    request.onsuccess = () => {
+      const cursor = request.result
+      if (cursor && !isAgentThread(cursor.value)) {
+        cursor.continue()
+        return
+      }
+      resolve(cursor?.value)
+    }
     request.onerror = () => reject(request.error ?? new Error('Failed to load latest thread.'))
   })
 }

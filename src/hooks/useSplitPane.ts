@@ -6,6 +6,7 @@ export const WORKSPACE_SPLIT_STORAGE_KEY = 'webdroid-workspace-split'
 export type SplitPaneStorage = {
   getItem: (key: string) => string | null
   setItem: (key: string, value: string) => void
+  removeItem?: (key: string) => void
 }
 
 export type SplitPaneOptions = {
@@ -56,6 +57,7 @@ function defaultSplitStorage(): SplitPaneStorage | null {
     return {
       getItem: (key) => storage.getItem(key),
       setItem: (key, value) => storage.setItem(key, value),
+      removeItem: (key) => storage.removeItem(key),
     }
   } catch {
     return null
@@ -136,7 +138,7 @@ export function useSplitPane({
   const onPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
       const container = containerRef.current
-      if (!container) {
+      if (!container || (event.button !== undefined && event.button !== 0) || event.isPrimary === false) {
         return
       }
       const rect = container.getBoundingClientRect()
@@ -148,18 +150,28 @@ export function useSplitPane({
       event.preventDefault?.()
       event.currentTarget?.setPointerCapture?.(event.pointerId)
 
+      const handle = event.currentTarget
+      function belongsToDrag(e: PointerEvent) {
+        return e.pointerId === undefined || e.pointerId === event.pointerId
+      }
       function handlePointerMove(moveEvent: PointerEvent) {
+        if (!belongsToDrag(moveEvent)) return
         applySplit(((moveEvent.clientX - rect.left) / rect.width) * 100)
       }
 
-      function stopDragging() {
+      function stopDragging(e?: PointerEvent) {
+        if (e && !belongsToDrag(e)) return
         window.removeEventListener('pointermove', handlePointerMove)
         window.removeEventListener('pointerup', stopDragging)
+        window.removeEventListener('pointercancel', stopDragging)
+        handle?.removeEventListener('lostpointercapture', stopDragging)
         dragCleanupRef.current = null
       }
 
       window.addEventListener('pointermove', handlePointerMove)
       window.addEventListener('pointerup', stopDragging)
+      window.addEventListener('pointercancel', stopDragging)
+      handle?.addEventListener('lostpointercapture', stopDragging)
       dragCleanupRef.current = stopDragging
     },
     [applySplit],
@@ -184,6 +196,15 @@ export function useSplitPane({
     'aria-valuemin': minSplit,
     'aria-valuenow': Math.round(splitPercent),
     onDoubleClick: () => {
+      dragCleanupRef.current?.()
+      if (resolvedStorage && storageKey) {
+        try {
+          if (resolvedStorage.removeItem) resolvedStorage.removeItem(storageKey)
+          else resolvedStorage.setItem(storageKey, '')
+        } catch {
+          // The in-memory layout can still be reset if storage is blocked.
+        }
+      }
       setIsCustom(false)
       setSplitPercent(clampPercent(defaultSplit, minSplit, maxSplit))
     },

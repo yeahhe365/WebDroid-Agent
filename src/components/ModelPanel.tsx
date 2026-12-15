@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Eye, EyeOff } from 'lucide-react'
 import { IconThinking, ModelProviderIcon } from './icons'
 import type { AppCopy } from '../lib/appCopy'
@@ -30,7 +30,7 @@ export type ModelPanelProps = {
   onActionProtocolChange: (value: ActionProtocol) => void
   onModelConfigChange: <Key extends keyof ModelConfig>(key: Key, value: ModelConfig[Key]) => void
   onStreamResponsesChange: (value: boolean) => void
-  onTestConnection?: () => Promise<ModelConnectionTestResult>
+  onTestConnection?: (signal?: AbortSignal) => Promise<ModelConnectionTestResult>
   streamResponses: boolean
 }
 
@@ -55,15 +55,21 @@ export function ModelPanel({
   const qwenThinkingBudgetInputId = useId()
   const actionProtocolInputId = useId()
   const streamResponsesInputId = useId()
+  const preferScreenTreeInputId = useId()
   const [apiKeyVisible, setApiKeyVisible] = useState(false)
-  const testConfigKey = `${modelConfig.provider ?? ''}|${modelConfig.baseUrl}|${modelConfig.apiKey}|${modelConfig.model}`
   const [testResult, setTestResult] = useState<{
-    key: string
+    config: ModelConfig
+    controller?: AbortController
     message: string | null
     status: 'testing' | 'ok' | 'error'
   } | null>(null)
-  const testStatus = testResult?.key === testConfigKey ? testResult.status : 'idle'
-  const testMessage = testResult?.key === testConfigKey ? testResult.message : null
+  if (testResult && !sameConnection(testResult.config, modelConfig)) {
+    setTestResult(null)
+  }
+  const testController = testResult?.controller
+  useEffect(() => () => testController?.abort(), [testController])
+  const testStatus = testResult?.status ?? 'idle'
+  const testMessage = testResult?.message
   const providerValue = providerValueFor(modelConfig)
   const isOpenAiPreset = providerValue === 'openai'
   const isQwenPreset = providerValue === 'qwen'
@@ -96,13 +102,23 @@ export function ModelPanel({
   const modelFieldClassName = (key: RequiredModelFieldKey) =>
     missingModelFieldKeys.has(key) ? 'model-settings-field missing' : 'model-settings-field'
   async function handleTestConnection() {
-    if (!onTestConnection || testStatus === 'testing') {
+    if (!onTestConnection || !modelConfigurationReady || testStatus === 'testing') {
       return
     }
-    const key = testConfigKey
-    setTestResult({ key, message: null, status: 'testing' })
-    const result = await onTestConnection()
-    setTestResult({ key, message: result.message, status: result.ok ? 'ok' : 'error' })
+    const controller = new AbortController()
+    setTestResult({ config: modelConfig, controller, message: null, status: 'testing' })
+    let result: ModelConnectionTestResult
+    try {
+      result = await onTestConnection(controller.signal)
+    } catch (error) {
+      result = { ok: false, message: error instanceof Error ? error.message : String(error) }
+    }
+    // Some gateways can finish after cancellation. Only update this exact test.
+    setTestResult((current) =>
+      current?.controller === controller
+        ? { config: modelConfig, message: result.message, status: result.ok ? 'ok' : 'error' }
+        : current,
+    )
   }
 
   const handleActionProtocolChange = (value: string) => {
@@ -153,7 +169,7 @@ export function ModelPanel({
           <h2>{copy.model}</h2>
         </div>
         <span className={`config-section-badge ${modelHeadingStatusTone}`}>
-          <span className="config-section-badge-name">{modelConfig.model.trim() || copy.noModel}</span>
+          <span className="config-section-badge-name" title={modelConfig.model}>{modelConfig.model.trim() || copy.noModel}</span>
           <span className="config-section-badge-sep">·</span>
           <span className="config-section-badge-status">{modelHeadingStatusLabel}</span>
         </span>
@@ -238,6 +254,37 @@ export function ModelPanel({
                 placeholder="vision-model"
               />
             </label>
+            {onTestConnection ? (
+              <div className="model-test-row">
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    void handleTestConnection()
+                  }}
+                  disabled={!modelConfigurationReady || testStatus === 'testing'}
+                >
+                  {testStatus === 'testing' ? copy.modelTestTesting : copy.modelTestConnection}
+                </button>
+                <span
+                  className={[
+                    'model-test-result',
+                    testStatus === 'ok' ? 'ok' : '',
+                    testStatus === 'error' ? 'error' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  role="status"
+                  aria-live="polite"
+                >
+                  {testStatus === 'ok'
+                    ? `${copy.modelTestSuccess}: ${testMessage ?? ''}`
+                    : testStatus === 'error'
+                      ? `${copy.modelTestFailure}: ${testMessage ?? ''}`
+                      : ''}
+                </span>
+              </div>
+            ) : null}
             {isQwenPreset ? (
               <>
                 <label className="toggle" htmlFor={qwenThinkingEnabledInputId}>
@@ -256,7 +303,7 @@ export function ModelPanel({
                   </span>
                 </label>
                 {qwenThinkingEnabled ? (
-                  <label htmlFor={qwenThinkingBudgetInputId}>
+                  <label className="model-option" htmlFor={qwenThinkingBudgetInputId}>
                     {copy.qwenThinkingBudget}
                     <input
                       id={qwenThinkingBudgetInputId}
@@ -278,7 +325,7 @@ export function ModelPanel({
             ) : isOpenAiPreset ? (
               <>
                 <p className="model-config-status-help">{copy.openaiOfficialModeNotice}</p>
-                <label htmlFor={reasoningEffortInputId}>
+                <label className="model-option" htmlFor={reasoningEffortInputId}>
                   <span className="field-label-with-icon">
                     <IconThinking size={14} color="currentColor" />
                     {copy.reasoningEffort}
@@ -309,7 +356,7 @@ export function ModelPanel({
                     <option value="max">{copy.reasoningEffortMax}</option>
                   </select>
                 </label>
-                <label htmlFor={openaiReasoningModeInputId}>
+                <label className="model-option" htmlFor={openaiReasoningModeInputId}>
                   {copy.openaiReasoningMode}
                   <select
                     id={openaiReasoningModeInputId}
@@ -327,7 +374,7 @@ export function ModelPanel({
                     <option value="pro">{copy.openaiReasoningModePro}</option>
                   </select>
                 </label>
-                <label htmlFor={openaiReasoningSummaryInputId}>
+                <label className="model-option" htmlFor={openaiReasoningSummaryInputId}>
                   {copy.openaiReasoningSummary}
                   <select
                     id={openaiReasoningSummaryInputId}
@@ -353,7 +400,7 @@ export function ModelPanel({
                 {copy.geminiNativeModeNotice}
               </p>
             ) : (
-              <label htmlFor={reasoningEffortInputId}>
+              <label className="model-option" htmlFor={reasoningEffortInputId}>
                 {copy.reasoningEffort}
                 <select
                   id={reasoningEffortInputId}
@@ -403,42 +450,29 @@ export function ModelPanel({
               />
               <span>{copy.streamModelResponses}</span>
             </label>
-            {onTestConnection ? (
-              <div className="model-test-row">
-                <button
-                  type="button"
-                  className="button--sm"
-                  onClick={() => {
-                    void handleTestConnection()
-                  }}
-                  disabled={!modelConfigurationReady || testStatus === 'testing'}
-                >
-                  {testStatus === 'testing' ? copy.modelTestTesting : copy.modelTestConnection}
-                </button>
-                <span
-                  className={[
-                    'model-test-result',
-                    testStatus === 'ok' ? 'ok' : '',
-                    testStatus === 'error' ? 'error' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                  role="status"
-                  aria-live="polite"
-                >
-                  {testStatus === 'ok'
-                    ? `${copy.modelTestSuccess}: ${testMessage ?? ''}`
-                    : testStatus === 'error'
-                      ? `${copy.modelTestFailure}: ${testMessage ?? ''}`
-                      : ''}
-                </span>
-              </div>
-            ) : null}
+            <label className="toggle" htmlFor={preferScreenTreeInputId}>
+              <input
+                id={preferScreenTreeInputId}
+                name="preferScreenTree"
+                type="checkbox"
+                checked={modelConfig.preferScreenTree ?? false}
+                aria-describedby={`${preferScreenTreeInputId}-hint`}
+                onChange={(event) => onModelConfigChange('preferScreenTree', event.target.checked)}
+              />
+              <span>{copy.preferScreenTree}</span>
+            </label>
+            <p className="model-config-status-help" id={`${preferScreenTreeInputId}-hint`}>
+              {copy.preferScreenTreeHint}
+            </p>
           </form>
         </details>
       </div>
     </>
   )
+}
+
+function sameConnection(a: ModelConfig, b: ModelConfig) {
+  return a.provider === b.provider && a.baseUrl === b.baseUrl && a.apiKey === b.apiKey && a.model === b.model
 }
 
 function providerValueFor(modelConfig: ModelConfig): ModelProviderPreset {

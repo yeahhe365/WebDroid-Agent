@@ -4,11 +4,6 @@
 @import './setup-home.css';
 @import './controls.css';
 @import './compact-section.css';
-@import './settings-dialog.css';
-@import './config-panel.css';
-@import './model-panel.css';
-@import './device-panel.css';
-@import './device-options.css';
 @import './installed-apps.css';
 @import './direct-commands.css';
 @import './device-doctor.css';

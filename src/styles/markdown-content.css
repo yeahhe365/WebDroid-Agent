@@ -21,10 +21,9 @@
 .markdown-content h2,
 .markdown-content h3,
 .markdown-content h4 {
-  color: inherit;
-  font-weight: 700;
-  line-height: 1.22;
-  margin: 0.8em 0 0.35em;
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--leading-snug);
+  margin: 1.1em 0 0.45em;
 }
 
 .markdown-content h1 {
@@ -32,12 +31,12 @@
 }
 
 .markdown-content h2 {
-  font-size: 1.12em;
+  font-size: 1.18em;
 }
 
 .markdown-content h3,
 .markdown-content h4 {
-  font-size: 1em;
+  font-size: 1.05em;
 }
 
 .markdown-content ul,
@@ -52,21 +51,28 @@
 
 .markdown-content blockquote {
   background: var(--surface-muted);
-  border: 1px solid var(--border);
-  border-left: 3px solid;
-  border-image: var(--gradient-brand) 1;
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-sm);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
   color: var(--text-secondary);
   margin: 0.7em 0;
-  padding: 0.5em 0.7em;
+  padding: 0.6em 0.9em;
+}
+
+.markdown-content blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-content img {
+  border-radius: var(--radius-md);
+  height: auto;
+  max-width: 100%;
 }
 
 .markdown-content a {
   color: var(--accent);
   font-weight: 600;
   text-decoration: underline;
-  text-decoration-color: transparent;
+  text-decoration-color: var(--accent-soft-border);
   text-underline-offset: 2px;
   transition: color var(--duration-fast) var(--ease-productive), text-decoration-color var(--duration-fast) var(--ease-productive);
 }
@@ -78,24 +84,21 @@
 .markdown-content code {
   background: var(--surface-muted);
   border: 1px solid var(--border);
-  border-radius: 4px;
-  color: var(--text);
-  font: 0.92em/1.4 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  border-radius: var(--radius-xs);
+  color: var(--text-secondary);
+  font: 0.92em/1.4 var(--mono);
   padding: 0.1em 0.3em;
 }
 
 .markdown-content pre {
-  background: var(--phone-screen);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-md);
+  background: var(--phone-shell);
+  border-radius: var(--radius-lg);
   color: var(--modal-text);
-  font: var(--text-sm)/1.5 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font: var(--text-sm)/1.6 var(--mono);
   margin: 0.7em 0;
   max-width: 100%;
   overflow: auto;
-  padding: 10px;
-  position: relative;
+  padding: var(--space-3-5);
 }
 
 .markdown-content pre code {
@@ -109,28 +112,34 @@
   white-space: pre;
 }
 
-.markdown-content table {
-  border-collapse: separate;
+.markdown-scroll {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  border-spacing: 0;
-  display: block;
   margin: 0.7em 0;
-  max-width: 100%;
-  overflow: hidden;
+  overflow-x: auto;
+}
+
+.markdown-content table {
+  border-spacing: 0;
+  font-size: var(--text-md);
+  width: 100%;
 }
 
 .markdown-content th,
 .markdown-content td {
-  border: 1px solid var(--border);
-  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  min-width: 6.5em;
+  padding: var(--space-2) var(--space-3);
   text-align: left;
   vertical-align: top;
 }
 
+.markdown-content tbody tr:last-child td {
+  border-bottom: 0;
+}
+
 .markdown-content th {
   background: var(--surface-muted);
-  font-size: var(--text-base);
   font-weight: 600;
 }
 
@@ -143,16 +152,20 @@
 }
 
 .markdown-content hr {
-  background: var(--gradient-brand);
+  background: var(--border);
   border: 0;
   height: 1px;
   margin: 1em 0;
-  opacity: 0.3;
+}
+
+.markdown-content li:has(> input[type='checkbox'], > p > input[type='checkbox']) {
+  list-style: none;
 }
 
 .markdown-content input[type='checkbox'] {
-  margin: 0 0.35em 0 0;
-  vertical-align: middle;
+  margin: 0 0 0 -1.3em;
+  vertical-align: -0.12em;
+  width: 1em;
 }
 
 .chat-message.observation .markdown-content p {

@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import { DeviceBackendError, type DeviceBackend } from '../adapters/deviceTypes'
+import {
+  DeviceBackendError,
+  INPUT_METHOD_RESTORE_WARNING,
+  type DeviceBackend,
+} from '../adapters/deviceTypes'
 import { createAgentThread, recordThreadScreenshot } from './agentThread'
 import { ElementRefStabilizer } from './elementRefs'
 import { createDefaultActionToolRegistry } from './toolRegistry'
@@ -67,8 +71,25 @@ describe('ActionToolRegistry', () => {
     expect(signatures.wait.parameters.duration).toEqual(
       expect.objectContaining({ required: false, type: 'number', default: 1.0 }),
     )
+    expect(signatures.wait.parameters.untilText).toMatchObject({ required: false, type: 'string' })
+    expect(signatures.wait.parameters.absent).toMatchObject({ required: false, type: 'boolean' })
     expect(signatures).not.toHaveProperty('interact')
     expect(signatures).not.toHaveProperty('call_api')
+  })
+
+  it('checks the target after persisting a pending write that outlasts the original page', async () => {
+    const registry = createDefaultActionToolRegistry()
+    const device = fakeDevice()
+    let text = 'Next'
+    const getScreenTree = async () => ({ nodes: [{ index: 0, text, clickable: true }] })
+    const clear = vi.fn()
+    const result = await registry.execute({ action: 'tap', x: 100, y: 200 }, {
+      screenTree: await getScreenTree(), device: { ...device, getScreenTree },
+      writeCheckpoint: { beforeWrite: async () => { text = 'Another screen' }, clear },
+    })
+    expect(result).toMatchObject({ success: false, failureKind: 'action_stale' })
+    expect(device.execute).not.toHaveBeenCalled()
+    expect(clear).toHaveBeenCalledOnce()
   })
 
   it('executes device actions through one normalized result shape', async () => {
@@ -339,7 +360,24 @@ describe('ActionToolRegistry', () => {
       reason: undefined,
     }, {
       signal: undefined,
+      sensitiveInput: true,
     })
+    expect(result.summary).not.toContain('super-secret')
+  })
+
+  it('surfaces only the fixed input-method warning when typing a secret', async () => {
+    const device = fakeDevice(async () => `${INPUT_METHOD_RESTORE_WARNING} private backend detail`)
+    const result = await createDefaultActionToolRegistry().execute(
+      { action: 'type_secret', secretId: 'gmail_password' },
+      {
+        device,
+        secrets: [{ id: 'gmail_password', label: 'Gmail password', value: 'super-secret' }],
+      },
+    )
+
+    expect(result.success).toBe(true)
+    expect(result.summary).toContain(INPUT_METHOD_RESTORE_WARNING)
+    expect(result.summary).not.toContain('private backend detail')
     expect(result.summary).not.toContain('super-secret')
   })
 
@@ -523,6 +561,50 @@ describe('ActionToolResult.failureKind', () => {
     expect(result.safetyDecision).toBeUndefined()
   })
 
+  it.each(['repeat', 'sequence'] as const)(
+    'reports the completed child when a new instruction invalidates a %s',
+    async (kind) => {
+      let current = true
+      const device = fakeDevice(async (action) => {
+        device.executed.push(action.action)
+        current = false
+        return 'back executed'
+      })
+      const child = { action: 'back' } as const
+      const result = await createDefaultActionToolRegistry().execute(
+        kind === 'repeat'
+          ? { action: 'repeat', count: 3, actionToRepeat: child }
+          : { action: 'sequence', actions: [child, child, child] },
+        { device, isPlanCurrent: () => current },
+      )
+
+      expect(result).toMatchObject({ success: false, failureKind: 'action_stale', completedActions: 1 })
+      expect(result.summary).toContain('Do not repeat them.')
+      expect(result.summary).toContain('back executed')
+      expect(device.executed).toEqual(['back'])
+    },
+  )
+
+  it('retains completed child outcomes if a composite is aborted mid-action', async () => {
+    const controller = new AbortController()
+    const device = fakeDevice(async (action) => {
+      device.executed.push(action.action)
+      if (action.action === 'home') controller.abort()
+      return 'ok'
+    })
+
+    const result = await createDefaultActionToolRegistry().execute(
+      { action: 'sequence', actions: [{ action: 'back' }, { action: 'home' }, { action: 'back' }] },
+      { device, signal: controller.signal },
+    )
+
+    expect(result).toMatchObject({ success: false, failureKind: 'aborted' })
+    expect(result.completedActions).toBe(1)
+    expect(result.summary).toContain('Interrupted. Check the screen')
+    expect(result.summary).toContain('action 1/3 back: ok')
+    expect(device.executed).toEqual(['back', 'home'])
+  })
+
   it('taps the element a stable ref names', async () => {
     const registry = createDefaultActionToolRegistry()
     const device = fakeDevice()
@@ -537,11 +619,19 @@ describe('ActionToolResult.failureKind', () => {
         },
       ],
     }
-    elementRefs.next(tree)
+    const screenRefs = elementRefs.next(tree)
+    device.getScreenTree = vi.fn(async () => tree)
 
     const result = await registry.execute(
       { action: 'tap_ref', ref: 'e1' },
-      { device, elementRefs },
+      {
+        device,
+        elementRefs,
+        screenTree: tree,
+        screenRefs,
+        deviceScreen: { width: 1080, height: 2400 },
+        safetyContext: { deviceState: { app: 'Chrome' } },
+      },
     )
 
     expect(result.success).toBe(true)
@@ -549,7 +639,54 @@ describe('ActionToolResult.failureKind', () => {
       expect.objectContaining({ action: 'tap', x: 200, y: 300 }),
       expect.anything(),
     )
-    expect(result.summary).toContain('resolved to (200, 300)')
+    expect(result.summary).toContain('resolved against the current screen to (200, 300)')
+  })
+
+  it('supports a direct tap_ref call with only the device and its stabilizer', async () => {
+    const registry = createDefaultActionToolRegistry()
+    const device = fakeDevice()
+    const elementRefs = new ElementRefStabilizer()
+    const tree = {
+      nodes: [
+        { index: 0, text: 'Wi-Fi', clickable: true, bounds: { left: 100, top: 200, right: 300, bottom: 400 } },
+      ],
+    }
+    const ref = elementRefs.next(tree).get(0)!
+    device.getScreenTree = vi.fn(async () => tree)
+
+    const result = await registry.execute(
+      { action: 'tap_ref', ref },
+      { device, elementRefs },
+    )
+
+    expect(result).toMatchObject({ success: true })
+    expect(device.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'tap', x: 200, y: 300 }),
+      expect.anything(),
+    )
+  })
+
+  it.each([
+    ['disappeared', { nodes: [] }],
+    ['unplaced', { nodes: [{ index: 0, text: 'Wi-Fi', clickable: true }] }],
+  ])('rejects a direct tap_ref call if its captured target is %s', async (_name, current) => {
+    const device = fakeDevice()
+    const elementRefs = new ElementRefStabilizer()
+    const source = {
+      nodes: [
+        { index: 0, text: 'Wi-Fi', clickable: true, bounds: { left: 100, top: 200, right: 300, bottom: 400 } },
+      ],
+    }
+    const ref = elementRefs.next(source).get(0)!
+    device.getScreenTree = vi.fn(async () => current)
+
+    const result = await createDefaultActionToolRegistry().execute(
+      { action: 'tap_ref', ref },
+      { device, elementRefs },
+    )
+
+    expect(result).toMatchObject({ success: false, failureKind: 'action_stale' })
+    expect(device.execute).not.toHaveBeenCalled()
   })
 
   it('reports a stale ref as recoverable instead of tapping the wrong place', async () => {
@@ -564,6 +701,249 @@ describe('ActionToolResult.failureKind', () => {
 
     expect(result.success).toBe(false)
     expect(result.failureKind).toBe('action_stale')
+    expect(device.execute).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { action: 'tap', x: 20, y: 20 },
+    { action: 'double_tap', x: 20, y: 20 },
+    { action: 'long_press', x: 20, y: 20, durationMs: 500 },
+    { action: 'swipe', fromX: 20, fromY: 20, toX: 30, toY: 40 },
+  ] as const)('requires the original snapshot for $action only on tree-capable devices', async (action) => {
+    const device = fakeDevice()
+    const registry = createDefaultActionToolRegistry()
+    expect(await registry.execute(action, { device })).toMatchObject({ success: true })
+    device.getScreenTree = vi.fn(async () => ({ nodes: [{ index: 0, text: 'Current screen' }] }))
+
+    const result = await registry.execute(action, { device })
+
+    expect(result).toMatchObject({ success: false, failureKind: 'action_stale' })
+    expect(result.summary).toContain('snapshot')
+    expect(device.getScreenTree).not.toHaveBeenCalled()
+    expect(device.executed).toEqual([action.action])
+  })
+
+  it.each(['sequence', 'repeat'] as const)('does not borrow a ref snapshot for raw coordinates in a %s', async (kind) => {
+    const device = fakeDevice()
+    const elementRefs = new ElementRefStabilizer()
+    const tree = { nodes: [{ index: 0, text: 'Previous screen' }] }
+    elementRefs.next(tree)
+    device.getScreenTree = vi.fn(async () => tree)
+    const tap = { action: 'tap', x: 20, y: 20 } as const
+
+    const result = await createDefaultActionToolRegistry().execute(
+      kind === 'sequence' ? { action: 'sequence', actions: [tap] } : { action: 'repeat', actionToRepeat: tap, count: 2 },
+      { device, elementRefs },
+    )
+
+    expect(result).toMatchObject({ success: false, failureKind: 'action_stale' })
+    expect(device.execute).not.toHaveBeenCalled()
+  })
+
+  it('never adopts a ref first issued after a sequence started', async () => {
+    const elementRefs = new ElementRefStabilizer()
+    const tree = { nodes: [{ index: 0, text: 'Open', bounds: { left: 10, top: 10, right: 40, bottom: 40 } }] }
+    const device = fakeDevice(vi.fn(async () => {
+      elementRefs.next(tree)
+      return 'executed'
+    }))
+    device.getScreenTree = vi.fn(async () => tree)
+    const result = await createDefaultActionToolRegistry().execute(
+      { action: 'sequence', actions: [{ action: 'back' }, { action: 'tap_ref', ref: 'e1' }] },
+      { device, elementRefs },
+    )
+    expect(result).toMatchObject({ success: false, failureKind: 'action_stale', completedActions: 1 })
+    expect(device.execute).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a captured ref usable in a sequence when only the stabilizer was supplied', async () => {
+    const device = fakeDevice()
+    const elementRefs = new ElementRefStabilizer()
+    const tree = { nodes: [{ index: 0, text: 'Open', bounds: { left: 10, top: 10, right: 40, bottom: 40 } }] }
+    const ref = elementRefs.next(tree).get(0)!
+    device.getScreenTree = vi.fn(async () => tree)
+    const result = await createDefaultActionToolRegistry().execute(
+      { action: 'sequence', actions: [{ action: 'tap_ref', ref }] },
+      { device, elementRefs },
+    )
+    expect(result.success).toBe(true)
+    expect(device.execute).toHaveBeenCalledWith({ action: 'tap', x: 25, y: 25 }, expect.anything())
+  })
+
+  it('keeps the original coordinates when an adapter updates the same tree object in place', async () => {
+    const tree = { nodes: [{ index: 0, text: 'Open', bounds: { left: 10, top: 10, right: 40, bottom: 40 } }] }
+    const device = fakeDevice(vi.fn(async () => {
+      tree.nodes[0].bounds.left = 30
+      return 'tap executed'
+    }))
+    device.getScreenTree = vi.fn(async () => tree)
+    const tap = { action: 'tap', x: 20, y: 20 } as const
+    const result = await createDefaultActionToolRegistry().execute(
+      { action: 'repeat', count: 2, actionToRepeat: tap },
+      { device, screenTree: tree },
+    )
+    expect(result).toMatchObject({ success: false, failureKind: 'action_stale', completedActions: 1 })
+    expect(device.execute).toHaveBeenCalledOnce()
+  })
+
+  it('pins the captured tree before waiting for sensitive confirmation', async () => {
+    const device = fakeDevice()
+    const tree = { nodes: [{ index: 0, text: 'Open' }] }
+    device.getScreenTree = vi.fn(async () => tree)
+    const result = await createDefaultActionToolRegistry().execute(
+      { action: 'tap', x: 20, y: 20, risk: 'sensitive' },
+      {
+        device,
+        screenTree: tree,
+        confirmSensitiveAction: () => {
+          tree.nodes[0].text = 'Other'
+          return true
+        },
+      },
+    )
+    expect(result).toMatchObject({ success: false, failureKind: 'action_stale' })
+    expect(device.execute).not.toHaveBeenCalled()
+  })
+
+  it('does not tap a switch that changed state after the ref was captured', async () => {
+    const device = fakeDevice()
+    const elementRefs = new ElementRefStabilizer()
+    const node = {
+      index: 0, text: 'Wi-Fi', checkable: true, checked: false,
+      bounds: { left: 10, top: 10, right: 40, bottom: 40 },
+    }
+    const ref = elementRefs.next({ nodes: [node] }).get(0)!
+    device.getScreenTree = vi.fn(async () => ({ nodes: [{ ...node, checked: true }] }))
+
+    const result = await createDefaultActionToolRegistry().execute({ action: 'tap_ref', ref }, { device, elementRefs })
+
+    expect(result).toMatchObject({ success: false, failureKind: 'action_stale' })
+    expect(device.execute).not.toHaveBeenCalled()
+  })
+
+  it('does not tap a coordinate after the source screen changed', async () => {
+    const device = fakeDevice()
+    const source = { nodes: [{ index: 0, text: 'Open', bounds: { left: 10, top: 10, right: 40, bottom: 40 } }] }
+    device.getScreenTree = vi.fn(async () => ({ nodes: [{ index: 0, text: 'Different page', bounds: { left: 10, top: 10, right: 40, bottom: 40 } }] }))
+
+    const result = await createDefaultActionToolRegistry().execute(
+      { action: 'tap', x: 20, y: 20 },
+      { device, screenTree: source, safetyContext: { deviceState: { app: 'Chrome' } } },
+    )
+
+    expect(result).toMatchObject({ success: false, failureKind: 'action_stale' })
+    expect(device.execute).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a different app', { app: 'Settings', packageName: 'com.android.settings', orientation: 'portrait' as const }],
+    ['a rotated screen', { app: 'Chrome', packageName: 'com.android.chrome', orientation: 'landscape' as const }],
+  ])('does not dispatch after %s', async (_name, currentState) => {
+    const device = fakeDevice()
+    const source = { nodes: [{ index: 0, text: 'Open', bounds: { left: 10, top: 10, right: 40, bottom: 40 } }] }
+    device.getDeviceState = vi.fn(async () => currentState)
+    device.getScreenTree = vi.fn(async () => source)
+
+    const result = await createDefaultActionToolRegistry().execute(
+      { action: 'tap', x: 20, y: 20 },
+      {
+        device,
+        screenTree: source,
+        safetyContext: {
+          deviceState: { app: 'Chrome', packageName: 'com.android.chrome', orientation: 'portrait' },
+        },
+      },
+    )
+
+    expect(result).toMatchObject({ success: false, failureKind: 'action_stale' })
+    expect(device.execute).not.toHaveBeenCalled()
+  })
+
+  it('stops a sequence before its second tap when the first tap changes the screen', async () => {
+    const device = fakeDevice()
+    let current = { nodes: [{ index: 0, text: 'Page one', bounds: { left: 10, top: 10, right: 40, bottom: 40 } }] }
+    device.getScreenTree = vi.fn(async () => current)
+    device.execute = vi.fn(async (action) => {
+      device.executed.push(action.action)
+      current = { nodes: [{ index: 0, text: 'Page two', bounds: { left: 10, top: 10, right: 40, bottom: 40 } }] }
+      return 'tap executed'
+    })
+
+    const result = await createDefaultActionToolRegistry().execute(
+      { action: 'sequence', actions: [{ action: 'tap', x: 20, y: 20 }, { action: 'tap', x: 30, y: 30 }] },
+      { device, screenTree: current, safetyContext: { deviceState: { app: 'Chrome' } } },
+    )
+
+    expect(result).toMatchObject({ success: false, failureKind: 'action_stale' })
+    expect(device.executed).toEqual(['tap'])
+  })
+
+  it('rechecks the same freshness gate after sensitive confirmation', async () => {
+    const device = fakeDevice()
+    let current = true
+    const isPlanCurrent = vi.fn(() => current)
+    const confirmSensitiveAction = vi.fn(async () => {
+      current = false
+      return true
+    })
+
+    const result = await createDefaultActionToolRegistry().execute(
+      { action: 'tap', x: 20, y: 20 },
+      {
+        device,
+        isPlanCurrent,
+        confirmSensitiveAction,
+        safetyContext: { task: 'Allow Contacts permission' },
+      },
+    )
+
+    expect(result).toMatchObject({ success: false, failureKind: 'action_stale' })
+    expect(isPlanCurrent).toHaveBeenCalledTimes(2)
+    expect(confirmSensitiveAction).toHaveBeenCalledOnce()
+    expect(device.execute).not.toHaveBeenCalled()
+  })
+
+  it('rechecks plan freshness after a model-marked sensitive action is confirmed', async () => {
+    const device = fakeDevice()
+    let current = true
+    const isPlanCurrent = vi.fn(() => current)
+    const confirmSensitiveAction = vi.fn(async () => {
+      current = false
+      return true
+    })
+
+    const result = await createDefaultActionToolRegistry().execute(
+      { action: 'tap', x: 20, y: 20, risk: 'sensitive' },
+      { device, isPlanCurrent, confirmSensitiveAction },
+    )
+
+    expect(result).toMatchObject({ success: false, failureKind: 'action_stale' })
+    expect(isPlanCurrent).toHaveBeenCalledTimes(2)
+    expect(confirmSensitiveAction).toHaveBeenCalledOnce()
+    expect(device.execute).not.toHaveBeenCalled()
+  })
+
+  it('re-reads a sensitive ref when its target disappears while confirmation is open', async () => {
+    const device = fakeDevice()
+    const elementRefs = new ElementRefStabilizer()
+    const tree = {
+      nodes: [{ index: 0, text: 'Open', bounds: { left: 100, top: 200, right: 300, bottom: 400 } }],
+    }
+    const ref = elementRefs.next(tree).get(0)!
+    device.getScreenTree = vi.fn(async () => tree)
+    const confirmSensitiveAction = vi.fn(async () => {
+      tree.nodes.length = 0
+      return true
+    })
+
+    const result = await createDefaultActionToolRegistry().execute(
+      { action: 'tap_ref', ref, risk: 'sensitive' },
+      { device, elementRefs, confirmSensitiveAction },
+    )
+
+    expect(confirmSensitiveAction).toHaveBeenCalledOnce()
+    expect(device.getScreenTree).toHaveBeenCalledTimes(2)
+    expect(result).toMatchObject({ success: false, failureKind: 'action_stale' })
     expect(device.execute).not.toHaveBeenCalled()
   })
 })

@@ -34,5 +34,9 @@ export function buildDeleteScreenBrightnessModeCommand() {
 
 export function normalizeScreenSetting(value: string) {
   const trimmed = value.trim()
-  return trimmed && trimmed !== 'null' ? trimmed : null
+  // Only the literal "null" denotes a missing key. Blank or diagnostic
+  // replies give us no value that is safe to put back after dimming.
+  if (trimmed === 'null') return null
+  if (!/^\d+$/.test(trimmed)) throw new Error('Unable to read the original screen setting.')
+  return trimmed
 }

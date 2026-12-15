@@ -1,49 +1,51 @@
 .device-box {
-  display: grid;
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
+  justify-content: space-between;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.device-box span {
+.device-box > span {
   color: var(--text);
   font-size: var(--text-md);
   font-weight: var(--font-weight-semibold);
 }
 
-.device-details {
-  display: grid;
-  gap: var(--space-2);
-}
-
-.device-details summary {
-  align-items: center;
-  color: var(--text-muted);
-  cursor: pointer;
-  display: inline-flex;
-  font-size: var(--text-sm);
-  font-weight: var(--font-weight-semibold);
-  gap: var(--space-2);
-  list-style: none;
-  width: fit-content;
-}
-
-.device-details summary::-webkit-details-marker {
-  display: none;
-}
-
-.device-details summary::before {
-  border-bottom: 4px solid transparent;
-  border-left: 5px solid currentColor;
-  border-top: 4px solid transparent;
-  content: "";
-  height: 0;
-  transition: transform var(--duration-fast) var(--ease-productive);
-  width: 0;
-}
-
-.device-details[open] summary::before {
-  transform: rotate(90deg);
-}
-
 .device-box small {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.device-details {
+  width: 100%;
+}
+
+.device-details small {
+  display: block;
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  padding-top: var(--space-2);
+}
+
+.device-box + .button-row button {
+  flex: 1 1 auto;
+  gap: var(--space-1);
+  padding-inline: var(--space-1);
+}
+
+.device-box + .button-row .primary:disabled {
+  background: var(--subtle-bg);
+  border-color: var(--border-subtle);
   color: var(--text-soft);
+}
+
+#config-device .config-section-heading {
+  grid-template-columns: minmax(0, 1fr) max-content;
+}
+
+#config-device .config-section-heading > span {
+  width: fit-content;
 }

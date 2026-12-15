@@ -32,7 +32,8 @@ import {
 import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { useOverlayLayer } from '../hooks/useOverlayLayer'
-import type { AppCopy } from '../lib/appCopy'
+import { resolveLocale, type AppCopy } from '../lib/appCopy'
+import { SkillManager } from './SkillManager'
 import { REPOSITORY_URL, type RepositoryStats } from '../lib/repository'
 import {
   MAX_AGENT_STEPS,
@@ -41,6 +42,7 @@ import {
   type ThemeMode,
 } from '../lib/settings'
 import { DEFAULT_ACTION_TOOL_NAMES, type ActionToolName } from '../lib/toolRegistry'
+import '../styles/settings-dialog.css'
 import type { StorageEstimateStatus, StorageUsageEstimate } from '../hooks/useStorageEstimate'
 
 export type SettingsDialogProps = {
@@ -50,6 +52,7 @@ export type SettingsDialogProps = {
   customToolsJson: string
   customToolsJsonError: string | null
   disabledActionTools: readonly ActionToolName[]
+  historyLocked?: boolean
   languageMode: LanguageMode
   maxSteps: number
   taskNotificationsEnabled: boolean
@@ -100,6 +103,7 @@ export function SettingsDialog({
   customToolsJson,
   customToolsJsonError,
   disabledActionTools,
+  historyLocked = false,
   languageMode,
   maxSteps,
   taskNotificationsEnabled,
@@ -204,6 +208,8 @@ export function SettingsDialog({
       <section className="settings-panel" onClick={(event) => event.stopPropagation()} ref={panelRef}>
         <aside className="settings-sidebar">
           <div className="settings-sidebar-header">
+            <img src="/webdroid-agent-logo.svg" width="30" height="30" alt="" />
+            <span className="settings-sidebar-title">{copy.settings}</span>
             <button
               type="button"
               className="settings-close-button"
@@ -214,8 +220,6 @@ export function SettingsDialog({
             >
               <X size={20} />
             </button>
-            <span className="settings-sidebar-title">{copy.settings}</span>
-            <span className="settings-sidebar-spacer" aria-hidden="true" />
           </div>
 
           <nav className="settings-nav" aria-label={copy.settings} role="tablist">
@@ -259,7 +263,7 @@ export function SettingsDialog({
         </aside>
 
         <main className="settings-main">
-          <div className="settings-content">
+          <div className="settings-content" key={activeTab}>
             <div className="settings-main-heading">
               <h2>{activeTabLabel}</h2>
             </div>
@@ -307,7 +311,6 @@ export function SettingsDialog({
                       </select>
                     </label>
                     <MaxStepsField
-                      key={maxSteps}
                       copy={copy}
                       maxSteps={maxSteps}
                       onChange={onMaxStepsChange}
@@ -333,22 +336,22 @@ export function SettingsDialog({
                         </span>
                       </span>
                     </label>
+                    {onReopenSetup ? (
+                      <div className="settings-field settings-help-field">
+                        <span>
+                          <PanelTop size={16} />
+                          {copy.setupWizard}
+                        </span>
+                        <button type="button" onClick={onReopenSetup}>
+                          {copy.reopenSetup}
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
                   <p className="settings-privacy-note">
                     <ShieldCheck size={15} />
                     <span>{copy.settingsPrivacyNote}</span>
                   </p>
-                  {onReopenSetup ? (
-                    <div className="settings-field settings-help-field">
-                      <span>
-                        <PanelTop size={16} />
-                        {copy.setupWizard}
-                      </span>
-                      <button type="button" onClick={onReopenSetup}>
-                        {copy.reopenSetup}
-                      </button>
-                    </div>
-                  ) : null}
                 </section>
               ) : null}
 
@@ -397,11 +400,21 @@ export function SettingsDialog({
                             <Download size={16} />
                             {copy.exportTrajectory}
                           </button>
-                          <button type="button" onClick={onImportChatHistory}>
+                          <button
+                            type="button"
+                            disabled={historyLocked}
+                            title={historyLocked ? copy.waitForCurrentRun : undefined}
+                            onClick={onImportChatHistory}
+                          >
                             <Upload size={16} />
                             {copy.importChatHistory}
                           </button>
-                          <button type="button" className="danger" onClick={onClearChatHistory}>
+                          <button
+                            type="button" className="danger"
+                            disabled={historyLocked}
+                            title={historyLocked ? copy.waitForCurrentRun : undefined}
+                            onClick={onClearChatHistory}
+                          >
                             <MessageSquareX size={16} />
                             {copy.clearChatHistory}
                           </button>
@@ -445,6 +458,7 @@ export function SettingsDialog({
                   className="settings-section settings-resources"
                   aria-label={copy.settingsResources}
                 >
+                  <SkillManager locale={resolveLocale(languageMode)} />
                   <div className="settings-resource-grid">
                     <ActionToolAvailabilitySection
                       copy={copy}
@@ -494,7 +508,7 @@ export function SettingsDialog({
                     <img
                       alt="WebDroid Agent logo"
                       className="settings-project-logo"
-                      src="/webdroid-agent-logo-128.png"
+                      src="/webdroid-agent-logo.svg"
                     />
                     <div className="settings-project-hero-text">
                       <h3 className="settings-project-name">WebDroid Agent</h3>
@@ -722,15 +736,21 @@ function MaxStepsField({
   maxSteps: number
   onChange: (value: number) => void
 }) {
-  const [draft, setDraft] = useState(String(maxSteps))
+  const [draftOverride, setDraftOverride] = useState<string | null>(null)
+  const draft = draftOverride !== null && draftOverride !== String(maxSteps)
+    ? draftOverride
+    : String(maxSteps)
 
   function commit() {
     const parsed = Number(draft)
     if (!draft.trim() || !Number.isFinite(parsed)) {
-      setDraft(String(maxSteps))
+      setDraftOverride(null)
       return
     }
-    onChange(Math.min(Math.max(Math.round(parsed), MIN_AGENT_STEPS), MAX_AGENT_STEPS))
+    const normalized = Math.min(Math.max(Math.round(parsed), MIN_AGENT_STEPS), MAX_AGENT_STEPS)
+    setDraftOverride(String(normalized))
+    if (normalized === maxSteps) return
+    onChange(normalized)
   }
 
   return (
@@ -745,11 +765,9 @@ function MaxStepsField({
         max={MAX_AGENT_STEPS}
         value={draft}
         onBlur={commit}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => setDraftOverride(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === 'Enter') {
-            event.currentTarget.blur()
-          }
+          if (event.key === 'Enter') commit()
         }}
       />
     </label>

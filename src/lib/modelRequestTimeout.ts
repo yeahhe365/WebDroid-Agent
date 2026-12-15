@@ -1,3 +1,4 @@
+import { createAbortError, throwIfAborted } from './abortSignal'
 import { OpenAiClientError } from './openAiErrors'
 
 /**
@@ -17,8 +18,8 @@ export type ModelRequestTimeoutOptions = {
  * Runs a model request (including reading the response body) under an overall
  * timeout. The timeout aborts the request and surfaces as an
  * `OpenAiClientError`, so the failure taxonomy classifies it as
- * `model_transport` instead of an unknown error. A user-initiated abort is
- * propagated unchanged so the runner can report `stopped`.
+ * `model_transport` instead of an unknown error. A user-initiated abort
+ * remains an `AbortError` so the runner can report `stopped`.
  */
 export async function withModelRequestTimeout<T>(
   run: (signal: AbortSignal) => Promise<T>,
@@ -28,33 +29,29 @@ export async function withModelRequestTimeout<T>(
     label = 'Model request',
   }: ModelRequestTimeoutOptions = {},
 ): Promise<T> {
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    return run(signal ?? new AbortController().signal)
-  }
-
+  throwIfAborted(signal)
   const controller = new AbortController()
-  let timedOut = false
-  const timer = globalThis.setTimeout(() => {
-    timedOut = true
-    controller.abort()
-  }, timeoutMs)
-
-  const abortFromParent = () => controller.abort()
-  if (signal?.aborted) {
-    controller.abort()
-  } else {
-    signal?.addEventListener('abort', abortFromParent, { once: true })
-  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let rejectOnAbort: (() => void) | undefined
+  const abortFromParent = () => controller.abort(createAbortError())
 
   try {
-    return await run(controller.signal)
-  } catch (caught) {
-    if (timedOut) {
-      throw new OpenAiClientError(`${label} timed out after ${timeoutMs}ms.`)
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timer = globalThis.setTimeout(() => {
+        controller.abort(new OpenAiClientError(`${label} timed out after ${timeoutMs}ms.`))
+      }, timeoutMs)
     }
-    throw caught
+    signal?.addEventListener('abort', abortFromParent, { once: true })
+    // A proxy initializer or response body may ignore abort. Always settle the
+    // caller immediately and keep a rejection handler on the abandoned work.
+    return await new Promise<T>((resolve, reject) => {
+      rejectOnAbort = () => reject(controller.signal.reason)
+      controller.signal.addEventListener('abort', rejectOnAbort, { once: true })
+      run(controller.signal).then(resolve, reject)
+    })
   } finally {
     globalThis.clearTimeout(timer)
+    if (rejectOnAbort) controller.signal.removeEventListener('abort', rejectOnAbort)
     signal?.removeEventListener('abort', abortFromParent)
   }
 }

@@ -1,103 +1,95 @@
-/* ════════════════════════════════════════════════════════════
-   Operator Console shell — chat + phone stage, minimal chrome
-   ════════════════════════════════════════════════════════════ */
-
+/* The toolbar spans the window. Workspace columns and their controls stay
+   within the same content width and share the remaining viewport height. */
 .app-shell {
+  --gutter: clamp(14px, 1.3vw, 22px);
+  --toolbar-height: 62px;
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--gutter);
   min-height: 100dvh;
-  overflow-x: hidden;
-  padding: var(--space-3) clamp(var(--space-3), 1.5vw, var(--space-5)) var(--space-4);
+  padding: 0 var(--gutter) var(--gutter);
   width: 100%;
 }
 
-.app-shell-running {
-  --operator-run-tint: color-mix(in srgb, var(--accent) 6%, transparent);
-}
-
-.app-shell-setup {
-  justify-content: flex-start;
-}
-
-/* ═══ Command bar ═══ */
+/* Flex the workspace around multi-line alerts and workflow progress. */
+.app-shell:not(.app-shell-setup) { height: 100dvh; }
+.app-shell-setup { gap: 0; }
+.app-shell-setup :is(.alert, .tutorial-panel) { margin-top: 18px; }
+.app-shell-running { --operator-run-tint: color-mix(in srgb, var(--accent) 6%, transparent); }
 
 .topbar {
   align-items: center;
-  background: color-mix(in srgb, var(--chrome-bg) 92%, transparent);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-sm);
+  background: color-mix(in srgb, var(--chrome-bg) 96%, transparent);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--border);
   display: flex;
-  flex-wrap: nowrap;
-  gap: var(--space-3);
-  justify-content: flex-start;
-  margin: 0 auto;
-  max-width: 1600px;
-  min-height: 52px;
-  padding: var(--space-1-5) var(--space-3);
+  flex-shrink: 0;
+  gap: 20px;
+  margin-inline: calc(-1 * var(--gutter));
+  min-height: var(--toolbar-height);
+  padding: 0 max(var(--gutter), (100% - 1600px) / 2 + var(--gutter));
   position: sticky;
-  top: var(--space-2);
-  backdrop-filter: blur(12px);
-  transition:
-    border-color var(--duration-normal) var(--ease-productive),
-    box-shadow var(--duration-normal) var(--ease-productive);
-  width: min(100%, 1600px);
+  top: 0;
   z-index: var(--z-topbar);
 }
 
-.topbar-running {
-  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
-  box-shadow: var(--shadow-sm), 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent);
-}
+.app-shell-setup .topbar { padding-inline: max(2.3vw, (100% - 1440px) / 2); }
+.topbar-running { border-color: var(--accent-soft-border); }
 
-.topbar-actions {
+.topbar-actions, .topbar-brand {
   align-items: center;
   display: flex;
-  flex: 0 0 auto;
-  flex-wrap: nowrap;
-  gap: var(--space-1);
-  justify-content: flex-end;
-  margin-left: auto;
-  min-width: 0;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
-.topbar-brand {
-  align-items: center;
+.topbar-actions { margin-left: auto; }
+.topbar-brand { gap: 11px; position: relative; }
+.topbar-brand-copy { min-width: 0; }
+.app-logo { display: block; width: 36px; height: 36px; }
+
+.topbar-brand .brand-setup-link {
+  background: transparent;
   border: 0;
-  border-radius: var(--radius-lg);
-  color: inherit;
-  display: flex;
-  flex: 0 1 auto;
-  gap: var(--space-2-5);
-  min-height: 36px;
-  min-width: 0;
-  padding: 0 var(--space-2) 0 var(--space-1);
+  inset: -4px;
+  padding: 0;
+  position: absolute;
 }
-
-.topbar-brand-copy {
-  display: grid;
-  gap: 1px;
-  min-width: 0;
-}
+.topbar-brand .brand-setup-link:hover:not(:disabled) { background: transparent; }
+.topbar-brand:has(.brand-setup-link:hover) h1 { color: var(--accent); }
 
 .topbar-product-tag {
-  color: var(--text-soft);
-  font-size: var(--text-2xs);
-  font-weight: var(--font-weight-semibold);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  color: var(--text-muted);
+  font: 500 11px/1.45 var(--mono);
+  padding-top: 2px;
 }
 
-.app-logo {
+.topbar-actions .button {
+  background: transparent;
+  border: 0;
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-sm), 0 0 0 1px var(--border);
-  display: block;
-  flex: 0 0 auto;
-  height: 30px;
-  object-fit: contain;
-  width: 30px;
+  color: var(--text-secondary);
+  font-size: var(--text-md);
+  font-weight: var(--font-weight-medium);
+  min-height: 38px;
+  white-space: nowrap;
 }
+
+.topbar-actions .button:is(:hover, [aria-expanded='true']):not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent-soft-text);
+}
+
+.topbar-divider {
+  background: var(--border);
+  height: 20px;
+  margin-inline: 9px;
+  width: 1px;
+}
+
+.theme-switch svg:last-child { display: none; }
+:root:is([data-theme='dark'], [data-system-theme='dark']) .theme-switch svg:first-child { display: none; }
+:root:is([data-theme='dark'], [data-system-theme='dark']) .theme-switch svg:last-child { display: block; }
 
 .eyebrow {
   color: var(--text-muted);
@@ -116,7 +108,8 @@ h2 {
 
 h1 {
   color: var(--text);
-  font-size: var(--text-md);
+  font-size: 19px;
+  letter-spacing: -.03em;
   font-weight: var(--font-weight-bold);
   line-height: var(--leading-tight);
   overflow: hidden;
@@ -143,9 +136,11 @@ h2 {
 
 .command-center {
   flex: 1 1 auto;
-  justify-content: center;
+  justify-content: flex-start;
   min-width: 0;
 }
+
+.command-center:empty { display: none; }
 
 .command-meta {
   align-items: center;
@@ -203,7 +198,6 @@ h2 {
 
 button.status {
   cursor: pointer;
-  font: inherit;
 }
 
 button.status:focus-visible {
@@ -211,8 +205,14 @@ button.status:focus-visible {
   outline-offset: 2px;
 }
 
-.readiness-pill {
-  max-width: min(420px, 52vw);
+.command-center .readiness-pill { max-width: 100%; gap: 8px; }
+.readiness-action::before, .phone-stage-idle-label::before {
+  background: #f0a330;
+  border-radius: 50%;
+  content: '';
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
 }
 
 .model-chip {
@@ -251,7 +251,7 @@ button.status:focus-visible {
   color: var(--accent-soft-text);
   display: flex;
   gap: var(--space-2);
-  max-width: min(560px, 70vw);
+  max-width: 100%;
   min-height: 36px;
   padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
 }
@@ -268,11 +268,11 @@ button.status:focus-visible {
 
 @keyframes run-strip-pulse {
   0%, 100% {
-    box-shadow: 0 0 0 0 rgba(91, 91, 214, 0.45);
+    box-shadow: 0 0 0 0 var(--focus-ring);
     opacity: 1;
   }
   50% {
-    box-shadow: 0 0 0 5px rgba(91, 91, 214, 0);
+    box-shadow: 0 0 0 5px transparent;
     opacity: 0.8;
   }
 }
@@ -302,53 +302,10 @@ button.status:focus-visible {
   padding-inline: var(--space-3) !important;
 }
 
-.topbar-icon.active {
-  background: var(--accent-soft);
-  border-color: var(--accent-soft-border);
-  color: var(--accent-soft-text);
-}
-
-.topbar-button {
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-lg);
-  color: var(--text-secondary);
-  flex: 0 0 auto;
-  min-height: 38px;
-  padding: 0 var(--space-3);
-  transition:
-    background var(--duration-normal) var(--ease-productive),
-    border-color var(--duration-normal) var(--ease-productive),
-    color var(--duration-normal) var(--ease-productive);
-}
-
-.topbar-button:hover:not(:disabled),
-.topbar-button.active {
-  background: var(--button-bg);
-  border-color: var(--border);
-  color: var(--text);
-}
-
-.topbar-button:focus-visible {
-  outline: 3px solid var(--focus-ring);
-  outline-offset: 3px;
-}
-
 /* ═══ Alert Banner ═══ */
 
-@keyframes alert-enter {
-  from {
-    opacity: 0;
-    transform: translateY(-8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 .alert {
-  animation: alert-enter 300ms var(--ease-out-expo, var(--ease-productive));
+  flex-shrink: 0;
   background: var(--danger-bg);
   border: 1px solid var(--danger-border);
   border-radius: var(--radius-lg);
@@ -366,14 +323,13 @@ button.status:focus-visible {
   align-items: stretch;
   display: grid;
   flex: 1 1 auto;
-  gap: var(--space-3);
+  gap: var(--space-5);
   grid-template-columns: minmax(380px, 1fr) minmax(360px, 0.92fr);
   margin: 0 auto;
   max-width: 1600px;
-  min-height: min(820px, calc(100dvh - 96px));
+  min-height: 0;
   min-width: 0;
   position: relative;
-  transition: grid-template-columns var(--duration-moderate) var(--ease-productive);
   width: min(100%, 1600px);
 }
 
@@ -389,11 +345,12 @@ button.status:focus-visible {
 
 @media (min-width: 1200px) {
   .workspace {
-    grid-template-columns: minmax(380px, var(--workspace-split, 52%)) minmax(320px, 1fr);
+    --chat-size: clamp(380px, var(--workspace-split, 52%), 100% - 320px - var(--space-5));
+    grid-template-columns: var(--chat-size) minmax(0, 1fr);
   }
 
   .workspace-running {
-    grid-template-columns: minmax(320px, var(--workspace-split, 44%)) minmax(360px, 1fr);
+    --chat-size: clamp(320px, var(--workspace-split, 44%), 100% - 360px - var(--space-5));
   }
 
   .workspace-split-handle {
@@ -402,20 +359,13 @@ button.status:focus-visible {
     cursor: col-resize;
     display: flex;
     justify-content: center;
+    left: calc(var(--chat-size) + (var(--space-5) / 2));
     position: absolute;
     top: 0;
     touch-action: none;
     transform: translateX(-50%);
     width: 18px;
     z-index: 2;
-  }
-
-  .workspace:not(.workspace-running) .workspace-split-handle {
-    left: calc(var(--workspace-split, 52%) + (var(--space-3) / 2));
-  }
-
-  .workspace-running .workspace-split-handle {
-    left: calc(var(--workspace-split, 44%) + (var(--space-3) / 2));
   }
 
   .workspace-split-handle span {
@@ -439,8 +389,11 @@ button.status:focus-visible {
 
 .phone-column {
   align-content: start;
+  background: var(--panel-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-panel);
   display: grid;
-  gap: var(--space-3);
   /* chrome / preview / quick controls. The preview row takes whatever height
      is left in the column instead of stopping at the stage's own min-height,
      so the phone ends up as large as the column allows. */
@@ -450,31 +403,44 @@ button.status:focus-visible {
   width: 100%;
 }
 
+.phone-column:not(:has(.device-quick-controls.is-connected)) > .phone-stage {
+  border-radius: 0 0 calc(var(--radius-xl) - 1px) calc(var(--radius-xl) - 1px);
+}
+
 .phone-stage-chrome {
   align-items: center;
+  border-bottom: 1px solid var(--border-subtle);
   display: flex;
   gap: var(--space-2);
-  justify-content: space-between;
-  min-height: 30px;
+  min-height: 56px;
   min-width: 0;
+  padding: 10px 20px;
 }
 
-.phone-current-app {
-  justify-self: start;
-  max-width: min(100%, 70%);
+.phone-stage-label, .phone-stage-idle-label {
+  align-items: center;
+  display: inline-flex;
+  gap: 8px;
+  white-space: nowrap;
 }
 
-.phone-current-app .status-label {
-  max-width: 100%;
-}
-
-.phone-stage-idle-label {
-  color: var(--text-soft);
-  font-size: var(--text-xs);
+.phone-stage-label {
+  min-width: 0;
+  font-size: var(--text-lg);
   font-weight: var(--font-weight-semibold);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  margin-right: auto;
 }
+.phone-stage-label:not(:has(small)) { flex: none; }
+.phone-stage-label:has(small) { min-width: 96px; }
+.phone-stage-label > span { overflow: hidden; text-overflow: ellipsis; }
+.phone-stage-label small { color: var(--text-muted); font: var(--text-xs) var(--mono); }
+.phone-stage-label svg { color: var(--text-muted); }
+.phone-current-app .status-label { max-width: 100%; }
+@media (max-width: 1100px) {
+  .phone-current-app .status-prefix { display: none; }
+}
+.phone-stage-idle-label { color: var(--text-soft); font-size: var(--text-sm); }
+.phone-stage-idle-label::before { background: var(--text-soft); }
 
 .phone-step-chip {
   background: var(--accent-soft);
@@ -513,18 +479,11 @@ button.status:focus-visible {
   display: none;
 }
 
-/* Pinned console height for every side-by-side width: the workspace stops
-   being two columns only below 900px (see responsive.css), so this is where
-   the columns must stop growing with their content - otherwise the page
-   scrolls and the quick controls below the preview land off-screen. */
 @media (min-width: 900px) {
-  .conversation-panel {
-    height: calc(100dvh - 96px);
-    min-height: 560px;
-  }
-
-  .phone-column {
-    height: calc(100dvh - 96px);
+  .workspace {
+    min-height: 490px;
+    flex: 1 0 0;
+    grid-template-rows: minmax(0, 1fr);
   }
 }
 
@@ -545,8 +504,9 @@ button.status:focus-visible {
 }
 
 .config-drawer-backdrop {
-  --scrim-bg: rgba(9, 12, 20, 0.42);
+  --scrim-bg: var(--overlay);
   background: var(--scrim-bg);
+  border-radius: 0;
   border: 0;
   cursor: pointer;
   inset: 0;
@@ -554,7 +514,6 @@ button.status:focus-visible {
 }
 
 .config-drawer {
-  animation: drawer-in-left 220ms var(--ease-productive);
   border-radius: 0 var(--radius-xl) var(--radius-xl) 0;
   bottom: 0;
   box-shadow: var(--shadow-elevated);
@@ -562,24 +521,13 @@ button.status:focus-visible {
   flex-direction: column;
   gap: 0;
   left: 0;
-  max-width: min(420px, 100vw);
+  max-width: 100vw;
   overflow: auto;
-  padding: var(--space-4) var(--space-5) var(--space-6);
+  padding: 0;
   position: absolute;
   top: 0;
-  width: min(400px, 92vw);
+  width: min(448px, 92vw);
   z-index: 1;
-}
-
-@keyframes drawer-in-left {
-  from {
-    opacity: 0.6;
-    transform: translateX(-16px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
 }
 
 /* ═══ Inspect drawer (right overlay) ═══ */
@@ -591,8 +539,9 @@ button.status:focus-visible {
 }
 
 .inspect-drawer-backdrop {
-  --scrim-bg: rgba(9, 12, 20, 0.36);
+  --scrim-bg: var(--overlay);
   background: var(--scrim-bg);
+  border-radius: 0;
   border: 0;
   cursor: pointer;
   inset: 0;
@@ -600,7 +549,6 @@ button.status:focus-visible {
 }
 
 .inspect-drawer {
-  animation: drawer-in-right 220ms var(--ease-productive);
   border-radius: var(--radius-xl) 0 0 var(--radius-xl);
   bottom: 0;
   box-shadow: var(--shadow-elevated);
@@ -627,8 +575,8 @@ button.status:focus-visible {
 .inspect-drawer-title {
   color: var(--text);
   display: block;
-  font-size: var(--text-md);
-  font-weight: var(--font-weight-semibold);
+  font-size: var(--text-xl);
+  font-weight: var(--font-weight-bold);
 }
 
 .inspect-drawer-subtitle {
@@ -650,17 +598,6 @@ button.status:focus-visible {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-}
-
-@keyframes drawer-in-right {
-  from {
-    opacity: 0.6;
-    transform: translateX(16px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
 }
 
 .alert-dismiss {
@@ -700,3 +637,22 @@ button.status:focus-visible {
   padding: var(--space-7);
   text-align: center;
 }
+
+.topbar-actions .studio-trigger[aria-expanded='true'] { color:var(--accent-soft-text); background:var(--accent-soft); }
+.studio-live { display:flex; gap:6px; align-items:center; padding:4px; border-radius:10px; background:var(--accent-soft); border:1px solid var(--accent-soft-border); }
+.studio-live button { border:0; background:none; font-size:13px; font-weight:600; color:var(--accent); padding:6px 10px; max-width:75%; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
+.studio-live button:last-child { color:var(--danger); margin-left:auto; }
+.alert > svg { flex: none; }
+.alert > span { overflow-wrap: anywhere; min-width: 0; }
+.alert-device {
+  color: inherit;
+  font-weight: var(--font-weight-semibold);
+  font-size: var(--text-sm);
+  background: transparent;
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-md);
+  flex: none;
+  padding: 5px 10px;
+  min-height: 32px;
+}
+.alert-device:hover:not(:disabled) { background: var(--panel-bg); }

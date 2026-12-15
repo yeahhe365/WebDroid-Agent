@@ -150,4 +150,24 @@ describe('checkGrounding', () => {
     expect(result.violations).toEqual([])
     expect(result.checkedValues).toBe(0)
   })
+
+  it.each([
+    ['2027-11-08', '2026年11月8日'],
+    ['2026-11-08', '11月8日'],
+    ['05:09', '14:05:09'],
+    ['「申请成功…已退款」', '已退款，申请成功'],
+    ['「已经确认…已经确认」', '已经确认'],
+  ])('does not verify %s from an unrelated or incomplete read of %s', (answer, screen) => {
+    expect(checkGrounding(answer, [screen]).ok).toBe(false)
+  })
+
+  it('allows less precise timestamps and cites the most recent matching screen', () => {
+    const indexes: number[] = []
+    const screen = '已确认申请，正在处理 2026年11月8日 14:05:09'
+    const result = checkGrounding('「已确认…正在处理」11月8日 14:05', [screen, screen], {
+      onMatch: (index) => indexes.push(index),
+    })
+    expect(result.ok).toBe(true)
+    expect(indexes).toEqual([1, 1, 1])
+  })
 })

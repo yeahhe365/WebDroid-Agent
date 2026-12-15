@@ -214,7 +214,8 @@ const PASSWORD_RULES: readonly RegExp[] = [
  * digit code follows them.
  */
 const SHORT_CODE_RULES: readonly RegExp[] = [
-  new RegExp(`(?<![A-Za-z])(?:pin|otp)(?![A-Za-z])${GAP}[0-9]{${MIN_SECRET_CHARS},}`, 'i'),
+  // Allow the whitespace-free copy of a dictated “PIN code 1 2 3 4” too.
+  new RegExp(`(?<![A-Za-z])(?:pin|otp)(?:\\s*code)?(?![A-Za-z])${GAP}[0-9]{${MIN_SECRET_CHARS},}`, 'i'),
 ]
 
 const KEYWORD_RULES: readonly RegExp[] = [...PASSWORD_RULES, ...SHORT_CODE_RULES]

@@ -72,6 +72,9 @@ describe('createWebDroidServer', () => {
       'public, max-age=31536000, immutable',
     )
     expect(htmlResponse.headers.get('cache-control')).toBe('no-cache')
+    expect(htmlResponse.headers.get('permissions-policy')).toBe(
+      'usb=(self), camera=(), microphone=(self), geolocation=()',
+    )
   })
 
   it('revalidates unhashed public files instead of caching them for an hour', async () => {

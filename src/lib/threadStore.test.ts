@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { IDBFactory } from 'fake-indexeddb'
+import { describe, expect, it, vi } from 'vitest'
 import type { DeviceScreenshot } from '../adapters/deviceTypes'
 import type { AgentAction } from './actionTypes'
 import {
@@ -11,6 +12,9 @@ import {
   startThreadTurn,
 } from './agentThread'
 import {
+  createHistorySnapshot,
+  createIndexedDbThreadStore,
+  ThreadConflictError,
   createMemoryThreadStore,
   createSettingsSnapshot,
 } from './threadStore'
@@ -23,7 +27,201 @@ const screenshot: DeviceScreenshot = {
   screen: { width: 1080, height: 2400 },
 }
 
+it('notifies history readers after each successful mutation without posting any content and closes senders', async () => {
+  const post = vi.fn(), close = vi.fn()
+  vi.stubGlobal('BroadcastChannel', class { postMessage = post; close = close })
+  try {
+    const store = createIndexedDbThreadStore({ indexedDb: new IDBFactory() })
+    const thread = createAgentThread('Private chat')
+    await store.save(thread)
+    const beforeDelete = await store.load(thread.id)
+    await store.delete(thread.id)
+    await expect(store.save(beforeDelete!)).rejects.toBeInstanceOf(ThreadConflictError)
+    await store.clear()
+    expect(post.mock.calls).toEqual([[null], [null], [null]])
+    expect(close).toHaveBeenCalledTimes(3)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+describe.each(['memory', 'IndexedDB'])('%s thread revisions', (kind) => {
+  function openStores() {
+    if (kind === 'memory') {
+      const store = createMemoryThreadStore()
+      return [store, store]
+    }
+    const indexedDb = new IDBFactory()
+    return [createIndexedDbThreadStore({ indexedDb }), createIndexedDbThreadStore({ indexedDb })]
+  }
+
+  it('accepts exactly one concurrent commit even if the timestamp never changes', async () => {
+    const [a, b] = openStores()
+    const original = createAgentThread('First version', { now: 100 })
+    await a.save(original)
+    const left = (await a.loadLatest())!
+    const [right] = await b.loadAll()
+    left.title = 'First writer'
+    right.title = 'Second writer'
+    const commits = await Promise.allSettled([a.save(left), b.save(right)])
+    expect(commits.filter(c => c.status === 'fulfilled')).toHaveLength(1)
+    expect(commits.find(c => c.status === 'rejected')?.reason).toBeInstanceOf(ThreadConflictError)
+    const winner = commits[0].status === 'fulfilled' ? left : right
+    expect((await a.load(original.id))?.title).toBe(winner.title)
+    expect((await b.list())[0].title).toBe(winner.title)
+    expect(await b.loadLatest()).not.toHaveProperty('historyRevision')
+    expect(winner).not.toHaveProperty('historyRevision')
+  })
+
+  it.each(['delete', 'clear'])('rejects stale writes and snapshots after %s', async method => {
+    const [a, b] = openStores()
+    const thread = createAgentThread('Old chat')
+    await a.save(thread)
+    const stale = (await b.load(thread.id))!
+    if (method === 'delete') await a.delete(thread.id)
+    else await a.clear()
+    await expect(b.save(createHistorySnapshot(stale))).rejects.toBeInstanceOf(ThreadConflictError)
+    await expect(a.save(thread)).rejects.toBeInstanceOf(ThreadConflictError)
+    expect(await a.list()).toEqual([])
+    const replacement = createAgentThread('Replacement', { id: thread.id })
+    await a.save(replacement, { replace: true })
+    await expect(b.save(stale)).rejects.toBeInstanceOf(ThreadConflictError)
+    expect((await b.loadLatest())?.task).toBe('Replacement')
+  })
+
+  it('serializes same-instance saves without granting later writes to an earlier snapshot', async () => {
+    const [a, b] = openStores()
+    const thread = createAgentThread('Test')
+    const first = a.save(thread)
+    const earlier = createHistorySnapshot(thread)
+    thread.title = 'Second'
+    const second = a.save(thread)
+    const latest = createHistorySnapshot(thread)
+    thread.title = 'Unsaved'
+    await Promise.all([first, second])
+    expect((await b.loadLatest())?.title).toBe('Second')
+    await expect(b.save(earlier)).rejects.toBeInstanceOf(ThreadConflictError)
+    latest.title = 'Third'
+    await b.save(latest)
+    await expect(a.save(thread)).rejects.toBeInstanceOf(ThreadConflictError)
+    expect((await a.loadLatest())?.title).toBe('Third')
+  })
+})
+
 describe('thread store', () => {
+  it('reports memory-only mode when the browser has no IndexedDB API', async () => {
+    vi.stubGlobal('indexedDB', undefined)
+    try {
+      const store = createIndexedDbThreadStore()
+      expect(store.unavailableReason).toContain('IndexedDB')
+      await store.save(createAgentThread('This page only'))
+      expect((await store.list())[0].task).toBe('This page only')
+      expect(await createIndexedDbThreadStore().list()).toEqual([])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps in-memory history when browser policy blocks access to the IndexedDB getter', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB')
+    Object.defineProperty(globalThis, 'indexedDB', {
+      configurable: true,
+      get() {
+        throw new DOMException('IndexedDB disabled', 'SecurityError')
+      },
+    })
+    try {
+      const store = createIndexedDbThreadStore()
+      const thread = createAgentThread('Temporary conversation')
+      expect(store.unavailableReason).toContain('IndexedDB disabled')
+      await store.save(thread)
+      expect(await store.loadLatest()).toEqual(thread)
+      expect((await store.list()).map(({ id }) => id)).toEqual([thread.id])
+      await store.clear()
+      expect(await store.loadLatest()).toBeNull()
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(globalThis, 'indexedDB', descriptor)
+      } else {
+        Reflect.deleteProperty(globalThis, 'indexedDB')
+      }
+    }
+  })
+
+  it('upgrades a populated v1 database and backfills summaries for every thread', async () => {
+    const indexedDb = new IDBFactory()
+    const databaseName = 'history-upgrade'
+    const first = createAgentThread('First task', { id: 'thread-1', now: 1000 })
+    const latest = createAgentThread('Latest task', { id: 'thread-2', now: 2000 })
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDb.open(databaseName, 1)
+      request.onupgradeneeded = () => {
+        const store = request.result.createObjectStore('threads', { keyPath: 'id' })
+        store.put({
+          id: first.id,
+          createdAt: first.createdAt,
+          updatedAt: first.updatedAt,
+          status: first.status,
+          messages: first.messages,
+          turns: [],
+        })
+        store.put(latest)
+      }
+      request.onerror = () => reject(request.error)
+      request.onsuccess = () => {
+        request.result.close()
+        resolve()
+      }
+    })
+
+    const store = createIndexedDbThreadStore({ indexedDb, databaseName })
+    expect((await store.list()).map(({ id }) => id)).toEqual([latest.id, first.id])
+    expect(await store.loadLatest()).toEqual(latest)
+    expect(await store.load(first.id)).toEqual({ ...first, events: [] })
+    expect((await store.list())[1]).toMatchObject({ task: first.task, title: first.title })
+    const prior = (await store.load(first.id))!
+    const current = (await store.load(first.id))!
+    await store.save(current)
+    await expect(store.save(prior)).rejects.toBeInstanceOf(ThreadConflictError)
+  })
+
+  it('skips corrupt records on restore and export without rewriting or deleting them', async () => {
+    const indexedDb = new IDBFactory()
+    const databaseName = 'history-damaged'
+    const good = createAgentThread('Readable', { now: 1000 })
+    const damaged = createAgentThread('Damaged', { now: 2000 })
+    const store = createIndexedDbThreadStore({ indexedDb, databaseName })
+    await store.save(good)
+    await store.save(damaged)
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDb.open(databaseName)
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    try {
+      const invalid = { ...damaged, turns: [null], events: [null] }
+      await new Promise<void>((resolve, reject) => {
+        const transaction = database.transaction('threads', 'readwrite')
+        transaction.objectStore('threads').put(invalid)
+        transaction.oncomplete = () => resolve()
+        transaction.onabort = () => reject(transaction.error)
+      })
+      expect(await store.loadLatest()).toEqual(good)
+      expect(await store.load(damaged.id)).toBeNull()
+      expect(await store.loadAll()).toEqual([good])
+      await store.delete(good.id)
+      expect(await store.loadLatest()).toBeNull()
+      const original = await new Promise<unknown>((resolve, reject) => {
+        const request = database.transaction('threads').objectStore('threads').get(damaged.id)
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      expect(original).toEqual(invalid)
+    } finally {
+      database.close()
+    }
+  })
+
   it('saves, loads, lists, deletes, and clears persisted threads', async () => {
     const store = createMemoryThreadStore()
     const first = createAgentThread('First task', { id: 'thread-1', now: 1000 })

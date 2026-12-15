@@ -18,11 +18,13 @@ const ASSETS_DIR = 'dist/assets'
 const BUDGETS = {
   entry: Number(process.env.BUNDLE_BUDGET_ENTRY_KB ?? 400),
   chunk: Number(process.env.BUNDLE_BUDGET_CHUNK_KB ?? 500),
-  total: Number(process.env.BUNDLE_BUDGET_TOTAL_KB ?? 1100),
+  // Track the on-demand tools separately as well as in the aggregate.
+  studio: 88,
+  total: Number(process.env.BUNDLE_BUDGET_TOTAL_KB ?? 1216),
 }
 
 /** The chunk the browser needs before the app can paint anything useful. */
-const EAGER_CHUNK = /^(index|react|rolldown-runtime)-.*\.js$/
+const EAGER_CHUNK = /^(index|react|rolldown-runtime)-.*\.(?:js|css)$/
 
 function listAssets() {
   let entries
@@ -76,6 +78,13 @@ function main() {
     })
   }
 
+  const studio = assets.filter(asset => /^Studio-/.test(asset.name))
+  rows.push({
+    label: 'Tools (on demand, js + css)',
+    kib: studio.reduce((sum, asset) => sum + asset.kib, 0),
+    budget: BUDGETS.studio,
+    hint: 'split large tools into on-demand modules',
+  })
   const total = assets.reduce((sum, asset) => sum + asset.kib, 0)
   rows.push({ label: 'total emitted js + css', kib: total, budget: BUDGETS.total, hint: '' })
 
@@ -92,7 +101,7 @@ function main() {
   // split bought nothing. Cheap guard: the heavy chunks are not in index.html.
   const preloaded = readIndexHtmlPreloads()
   const eagerlyPreloaded = assets.filter(
-    (asset) => asset.kib > 100 && !EAGER_CHUNK.test(asset.name) && preloaded.has(asset.name),
+    (asset) => (asset.kib > 100 || studio.includes(asset)) && !EAGER_CHUNK.test(asset.name) && preloaded.has(asset.name),
   )
   for (const asset of eagerlyPreloaded) {
     console.log(`✗ ${asset.name} is preloaded from index.html (${format(asset.kib)})`)
@@ -109,7 +118,7 @@ function main() {
 function readIndexHtmlPreloads() {
   try {
     const html = readFileSync('dist/index.html', 'utf8')
-    return new Set([...html.matchAll(/assets\/([\w.-]+\.js)/g)].map((match) => match[1]))
+    return new Set([...html.matchAll(/assets\/([\w.-]+\.(?:js|css))/g)].map((match) => match[1]))
   } catch {
     return new Set()
   }

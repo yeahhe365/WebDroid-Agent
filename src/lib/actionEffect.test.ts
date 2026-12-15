@@ -53,6 +53,31 @@ describe('interface diff', () => {
     expect(diff.none).toBe(false)
   })
 
+  it('recognises a checked-state change even when the accessible text stays the same', () => {
+    const control = (checked: boolean) => node({
+      className: 'android.widget.Switch',
+      resourceId: 'app:id/notifications',
+      text: 'Notifications',
+      clickable: true,
+      checkable: true,
+      checked,
+      bounds: { left: 20, top: 20, right: 80, bottom: 80 },
+    })
+    const before = tree(label('Settings', 0), control(false))
+    const after = tree(label('Settings', 0), control(true))
+    const diff = diffScreenTrees(before, after)
+
+    expect(diff.toggled).toBe(1)
+    expect(diff.none).toBe(false)
+    expect(classifyActionEffect({ action: 'tap', before, after })?.kind).toBe('small_change')
+    expect(classifyActionEffect({ action: 'tap_ref', before, after })?.kind).toBe('small_change')
+  })
+
+  it('classifies an unchanged ref tap the same as an unchanged coordinate tap', () => {
+    const before = base()
+    expect(classifyActionEffect({ action: 'tap_ref', before, after: base() })?.kind).toBe('no_effect')
+  })
+
   it('counts a scrolled element as moved', () => {
     const after = tree(label('首页', 40), label('消息', 160), label('我的', 280))
     const diff = diffScreenTrees(base(), after)

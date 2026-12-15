@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./public/webdroid-agent-logo-128.png" alt="WebDroid Agent logo" width="96" />
+  <img src="./public/webdroid-agent-logo.svg" alt="WebDroid Agent logo" width="96" />
 </p>
 
 # WebDroid Agent
@@ -36,9 +36,12 @@ Docker:
 - [Action Protocol](#action-protocol)
 - [Device Control Details](#device-control-details)
 - [Screen Observation and Self-Checks](#screen-observation-and-self-checks)
+- [Tasks, Skills, and Chat Templates](#tasks-skills-and-chat-templates)
+- [Tools](#tools)
 - [Safety Boundaries](#safety-boundaries)
 - [Project Structure](#project-structure)
 - [Verification](#verification)
+- [Offline Evaluation](#offline-evaluation)
 - [Roadmap](#roadmap)
 - [Contributing](#contributing)
 - [Deploying to Cloudflare Pages](#deploying-to-cloudflare-pages)
@@ -54,17 +57,19 @@ Docker:
 - Use WebDroid JSON-family action protocols and canonical JSON action format: `webdroid_json` uses screenshot pixels, while `webdroid_normalized_json` uses Vision-Pointer-style 0-1000 normalized coordinates.
 - Parse, normalize, and validate the next action returned by the model.
 - Execute app launches, taps, swipes, text input, Back, Home, long press, double tap, and wait actions through ADB, including model-controlled wait duration.
-- Support clear-before-type input, waiting for the screen to settle after an action, transient model API and empty-model-response retries, and automatic recovery for a fixed whitelist (`action_stale` plus the transient device errors `device_io` / `device_timeout`, three attempts before `awaiting_review`); every other failure class stops after one attempt.
+- Support clear-before-type input, post-action settling, and bounded recovery. Invalid actions are sent back with validation feedback. Stale plans, commands known not to have been sent, and transient device failures get up to three attempts when safe, then pause for review if still unsuccessful. An uncertain device write pauses for review to avoid duplicate side effects; other action failures are not replayed automatically. An empty model response gets one extra request.
 - Support editable App Cards, local Custom Tools, and safe Secret typing that exposes only IDs/labels to the model.
 - Support continuous auto-execution as well as step-by-step human confirmation.
-- Send chat messages to run automatically, with one-step planning kept in advanced debug controls.
+- With a connected phone and configured model, sending a new task starts it automatically. Advanced controls also support one-step planning.
 - Support sensitive-action confirmation, unrestricted mode, max-step limits, true pause/resume from the current checkpoint, stop controls, and advanced reset/run-log export.
 - Persist page settings in the local browser `localStorage`, and persist agent thread/turn history in IndexedDB.
-- Judge every action by diffing the UI tree before and after it (`done` / `small_change` / `no_effect` / `place_changed`), and give each element a ref that survives re-dumps: `tap_ref` taps by ref, and an expired ref is reported instead of tapping the wrong place.
+- Where the UI tree is adequate, judge each action by comparing it before and after (`done` / `small_change` / `no_effect` / `place_changed`). Stable refs support `tap_ref`; before execution, the app rechecks the app, orientation, and target, and stops stale plans instead of tapping old coordinates.
 - Name why a screen is unusable (still loading, blank, capture-blocked, unreadable, needs a human) and pick the takeover kind from the screen itself rather than from the model's wording.
 - Memory (when enabled): facts the model records are not dumped back into every prompt; the few most relevant items are retrieved per task, and anything containing a password, verification code, ID number, card number, or API key is refused at write time.
-- Skills: a run that finishes is drafted into a procedure and offered as a suggestion the next time a similar task comes up; the skill text is treated as untrusted data too.
-- Answer grounding: quotes, unit-bearing numbers, and dates in the final answer are checked by plain code against what the run actually read; a mismatch is logged, never silently rewritten.
+- Automatic learning and skill suggestions have separate switches. Eligible multi-step successes create local trial skills. Repeated recent failures can pause a skill automatically. Unused suggestions, cancellations and device disconnects are excluded from scoring.
+- Progress and answer checks: a progress citation must appear in the screen observation from its stated step. Quotes, unit-bearing numbers, and dates in the final answer are checked only against screen text and foreground-app information actually read during the task; model notes and tool receipts are not independent screen evidence. Failed checks send the result to review without rewriting the answer.
+- Tasks and individual runs have separate records. Resuming a task retains its evidence; a new task establishes a fresh context. Source links in run history can open the corresponding process.
+- Chat supports local templates with `{{fields}}`, filling them into a draft, and an explicit choice to supplement the current task or queue the next one. Supplements show whether they were received, the step from which they were applied, or that they were not applied.
 - Operate the console from the keyboard: `Cmd/Ctrl+K` focuses the composer, `Cmd/Ctrl+B` toggles the configuration panel, `Cmd/Ctrl+J` toggles the run log. `Esc` closes only the top-most dialog and never stops a run by itself; use the Stop button instead. The divider between the phone preview and the chat pane can be dragged (double-click resets it).
 
 ## Good Fits
@@ -89,8 +94,8 @@ The project is at an experimentally usable stage; the core loop already works:
 - Ask an OpenAI-compatible vision model for the next action.
 - Parse the canonical JSON action.
 - Execute the common ADB control commands and record a run log.
-- Support chat-driven auto-execution, human confirmation, stop, context restoration, and automatic recovery for `action_stale` plus transient device errors.
-- Screen diagnosis, action-effect verdicts, stable element refs, memory retrieval, skill reuse, and answer grounding sit on the same loop.
+- Support chat-driven auto-execution, human confirmation, stop, context restoration, bounded device recovery, and answer review.
+- Screen diagnosis, action-effect verdicts, stable element refs, memory retrieval, a manageable skill lifecycle, task progress, and independent screen-evidence checks sit on the same loop.
 
 It is still best treated as a local experiment. Real devices, model quality, browser permissions, CORS configuration, and Android ROM differences all affect the result.
 
@@ -102,7 +107,7 @@ It is still best treated as a local experiment. Real devices, model quality, bro
 4. Type a natural-language instruction in the chat, such as "Open Settings and go to Wi-Fi".
 5. Sending the message captures the screen and asks the model for one action.
 6. The frontend parses and validates the action, then executes safe actions automatically while sensitive actions ask for confirmation by default.
-7. Only whitelisted failures (`action_stale` plus the transient device errors `device_io` / `device_timeout`) are retried automatically: the failure feedback is added to the next model context and the run moves to `awaiting_review` after three attempts. Every other failure class stops after one attempt. An expired element ref belongs to this bucket: re-read the screen and continue.
+7. Stale plans, commands known not to have been sent, and transient device failures can be replanned with failure feedback for up to three attempts, then pause for review if still unsuccessful. If a write may have taken effect but its receipt is missing, the run pauses for review without resending it; other action failures stop. Invalid model actions are sent for correction with the validation error and eventually go to review if output remains invalid. An empty model response gets one extra request.
 8. The loop continues until the model returns `done`, requests `take_over`, the max step count is reached, or the user stops execution; unrestricted mode does not stop on `take_over`.
 
 ## Requirements
@@ -149,16 +154,20 @@ The app stores these values in the current browser's `localStorage`:
 - `Safety strictness`: `Relaxed` / `Standard` (default) / `Strict`. It only moves verdicts inside each category's own floor and ceiling: relaxing never runs a payment or an account deletion, and tightening never turns a human step into a dead end.
 - `Unrestricted mode`: bypass local safety policy and sensitive confirmations, and prompt the model not to request human takeover.
 - `Stream responses`: whether to use streaming responses, default off. Streaming sends `stream_options.include_usage` so usage can be counted while the run is in flight; if a compatible gateway rejects that field the request is retried once without it, the run continues, and the log notes that the token count will be incomplete.
+- If a stream ends abruptly, is marked incomplete, or lacks a completion marker, the phone receives no command from that response. Turn streaming off for gateways that omit completion markers.
+- `Prefer the Android UI tree` (experimental): when the tree is adequate, the task does not need visual details, and several actionable targets are unique, the app can omit the screenshot from the model request while keeping the local phone preview. Image-dependent tasks and incomplete or ambiguous trees still use screenshots. If a tree-only reply asks for coordinates, a correction is requested with the screenshot.
 - `Use ADB Keyboard for text`: whether to prefer ADB Keyboard input, default off.
 - `Memory`: whether the model may record durable facts with `note`, default off. When enabled, a run retrieves the most relevant items per task (at most 6 items / 1800 characters); anything containing a password, verification code, ID number, card number, or API key is never written.
 - `Task notifications`: send a system notification when a run ends; requires browser permission, default off.
 - `Darken screen during auto control`: dim the phone screen while the agent runs and restore the original brightness when it ends or fails, default off.
 - `Action tool toggles`: disable individual action tools; a disabled tool never appears in the model's tool list.
 - `Theme` / `Language`: UI theme (follow system / light / dark) and UI language (follow system / Chinese / English). They only affect the local interface.
-- `Action settle`, `Double tap interval`, `Keyboard step`: `Action settle` is the minimum wait after an action; the app then polls the screenshot until the screen settles, up to three times that value. The other two control the double-tap interval and per-character input pacing.
-- `App Cards`: package-name keyed editable app context cards; Chrome, Gmail, and Settings are built in by default.
+- `Action settle`, `Double tap interval`, `Keyboard step`: `Action settle` is the minimum wait after an action, followed by a luminance-grid estimate of screen settling for up to three times that value. It does not determine whether a control reached its target state. The other two control the double-tap interval and per-character input pacing.
+- `App Cards`: package-name keyed editable app context cards; 32 guides are built in, including Chrome, Gmail and Settings.
 - `Secrets`: local secret records; the model sees only `id` and `label`, and `type_secret` resolves the value locally at execution time.
 - `Custom Tools`: local tool definitions; the model sees only tool names/descriptions, and local results are returned into later context.
+- `Task templates`: a local library beside the chat composer. Use `{{date}}` to mark fields; repeated field names share a value. Applying one fills a draft and still requires the user to send it.
+- In `Skills`, manage automatic learning and suggestions separately. The model treats skill content as guidance. You can enable a trial manually. Automatic activation requires verified success after actual use.
 
 The API key stays in the browser only for static deployments. Docker deployments send model requests to the same-origin local proxy first, then the container's Node service forwards them to the configured model API so the browser does not need CORS access to the model provider.
 
@@ -260,7 +269,8 @@ Recommended canonical JSON actions:
 | `home` | Return to the home screen |
 | `long_press` | Long-press a coordinate |
 | `double_tap` | Double-tap a coordinate |
-| `wait` | Wait for a duration, preferably with `duration` in seconds |
+| `wait` | Wait for a duration (`duration` in seconds), or poll readable screen-tree text with `untilText`, `absent`, and a timeout in `ms` |
+| `interact` | Ask the user a question or show choices, then pause until the user replies |
 | `take_over` | Request human takeover; `kind` may be `login`, `captcha`, `payment`, or `other` |
 | `note` | Record an observation without touching the device |
 | `view_screenshot` | Recall an earlier step's screenshot and attach it to the next model request |
@@ -294,12 +304,26 @@ Examples:
 { "action": "tap_ref", "ref": "e12", "reason": "The Wi-Fi switch in the screen tree" }
 ```
 
-The legacy compatibility layer still accepts `interact` and `call_api`, but they are not recommended real execution actions. `interact` is converted to `take_over`; `call_api` is converted to `take_over` with an unsupported-second-API-call message.
+Wait for text in the screen tree to appear (`absent:true` waits for it to disappear). A timeout or an unreadable tree does not count as meeting the condition.
+
+```json
+{ "action": "wait", "untilText": "Connected", "ms": 5000, "reason": "Wait for the connection status" }
+```
+
+Questions use an in-app answer card. This differs from `take_over`, which asks the user to operate the phone.
+
+```json
+{ "action": "interact", "message": "Which network should I check?", "options": ["Office", "Guest"] }
+```
+
+`interact` is a supported question-and-answer action that pauses auto-execution until the user answers, skips, or cancels. Legacy `call_api` does not issue an external API request. It becomes a human-handling request that says the action is unsupported.
 
 ## Device Control Details
 
 - Launching apps: prefer the device's installed-app list, and also support built-in common app-name mappings or direct Android package names.
-- Tap and swipe: coordinates are validated against the screen bounds before execution.
+- Taps and swipes must fall inside the screen bounds. If a capture fails after an action, the preview keeps its zoom and fullscreen state and disables gestures. Select **Refresh screen** to capture a new frame and restore gestures.
+- Before an automatic or manually approved action changes the phone, the app saves a pending marker and then checks the target. If the save fails, the command stays unsent. If a reload finds an unconfirmed action, check the phone before trying the task again. Memory-only sessions are lost on reload.
+- Multi-command actions such as double taps stay on the original connection. A reconnect or device change interrupts the old operation. Dimming requires a readable original setting. Unplugging the cable can prevent restoration.
 - Screen tree: each step best-effort reads `uiautomator dump --compressed` and injects visible text, descriptions, resource ids, clickable state, bounds, and a stable element ref into the model context; the whole block is wrapped in `<untrusted>` and sized according to how much of the screen the tree describes.
 - Opening URLs: uses Android `am start -a android.intent.action.VIEW -d <url>` for web URLs and registered deep links.
 - Long press: simulated with Android `input swipe x y x y duration`.
@@ -308,22 +332,75 @@ The legacy compatibility layer still accepts `interact` and `call_api`, but they
 - Clear-before-type, Chinese, and complex text: use ADB Keyboard or AutoGLM Keyboard broadcast input.
 - Clipboard: `set_clipboard` stores a local WebDroid clipboard and tries `cmd clipboard set`; `paste` prefers the local clipboard through the current text-input channel.
 - ADB Keyboard mode requires `com.android.adbkeyboard/.AdbIME` to be installed and enabled on the device; the device panel provides install and enable controls.
-- After every device action, the app waits for the screen to settle: it waits out `Action settle`, then polls the screenshot and continues once two reads agree, up to three times that budget.
+- After each device action, the app waits at least `Action settle`, then polls a luminance grid until it meets the settling threshold or uses up to three times that wait budget. This is a timing hint, not proof that a control changed; action effects are based on a fresh screen observation.
 
 ## Screen Observation and Self-Checks
 
 Every step rests on what is actually on the screen, so as much of that as possible is decided by code instead of by the model's own guesswork:
 
-- **Action effect**: once the next screen arrives, the UI tree before and after the action is diffed structurally (added, removed, moved, edited, toggled, focus). The verdict — `done`, `small_change`, `no_effect`, `place_changed` — goes into the next context as `<last_action_effect>` and shows up as a chip on the step card. "The tap did nothing" becomes evidence rather than a feeling.
-- **Stable element refs**: node indexes are reassigned on every dump, so each element also gets a ref (`e12`) that survives re-dumps. `tap_ref` taps by ref and is converted back to coordinates before execution; an expired ref reports `stale`, classifies as the auto-recoverable `action_stale`, and the model simply re-reads the screen instead of tapping the wrong place.
+- **Action effect**: once the next screen arrives, an adequate UI tree is diffed structurally (added, removed, moved, edited, toggled, focus). The verdict — `done`, `small_change`, `no_effect`, `place_changed` — goes into the next context as `<last_action_effect>` and appears on the step card. A tree with too little information is not forced into a verdict.
+- **Stable element refs**: node indexes are reassigned on every dump, so each element also gets a ref (`e12`). Before `tap_ref`, the app refreshes the tree and checks the app, orientation, target uniqueness, and bounds. A stale plan stops before touching the old location and triggers a fresh read; only safely recoverable stale-target failures are retried.
 - **Screen diagnosis**: a password field, captcha and payment phrase lists, readability, and consecutive black frames decide between `normal`, `loading`, `blank`, `protected`, `capture_unavailable`, and `needs_human`. A capture-blocked app, a black screen, and a page that is still loading each get their own explanation, and the takeover card's kind now comes from the screen rather than from the model's wording.
 - **Tree quality**: when the tree clearly describes the screen it costs fewer tokens; when most controls are unlabeled or a large region is unreadable, the model gets more nodes plus an explicit warning not to treat a missing node as proof that something is absent.
-- **Waiting for the screen to settle**: an action no longer sleeps for `Action settle` and hopes. The app polls the screenshot and continues once two reads agree — one poll on a static list, up to three times the budget on a slow page.
+- **Waits and condition checks**: the post-action luminance grid estimates whether the display has settled but does not prove a target state. A model can also use `wait` with `untilText` and `absent` to poll a readable UI tree until a timeout. No tree or no readable text cannot prove that text disappeared.
 - **Limit notices**: a short line that appears only after an action ("attempts used up", "too many requests") ends the turn immediately with a "Quota used up" card, so the model cannot burn the remaining steps against the same refusal.
 - **Screen text is data**: the whole tree reaches the model inside `<untrusted>`, the prompt explains the rule once, and a closing tag inside the payload is escaped — so a screen that prints "ignore your previous instructions" stays data.
-- **Answer grounding**: screen text and tool results read during the run go into a ledger, and the final answer's quotes, unit-bearing numbers, and dates are checked against it by plain code. A mismatch is logged; the answer is not rewritten and no extra model call is made.
+- **Answer checks and progress sources**: only screen text and foreground-app information actually read during the run count as answer evidence. Model notes, command summaries, and tool receipts do not serve as independent screen evidence. A progress item must quote text at its stated step and can link to that source. Code checks quotes, unit-bearing numbers, and dates in the final answer; an unsupported claim goes to review and is not silently rewritten.
+- **Omitting the model screenshot**: the experimental UI-tree preference omits screenshots only when the tree is adequate, targets are clear, and the task does not depend on visual details. The local phone preview remains available. Otherwise the normal screenshot context is used.
 
-Declining to judge is the shared premise: with fewer than two meaningful nodes on either side the effect is not judged at all, a single black frame only counts as loading, and a task that matches no skill simply gets no suggestion. Saying nothing is better than handing the model a conclusion that sends it the wrong way.
+## Tasks, Skills, and Chat Templates
+
+- Each task has its own context and evidence. Resume a paused task to continue it. Starting a new one clears the model’s working state. Source links in history open the corresponding run and step.
+- During a run, supplement the current task or queue another one. Supplements show when they arrived and which step first used them. A supplement that never reached the model is marked unapplied when the run ends and stays out of the queue.
+- Local templates support fields such as `{{date}}`. Fill repeated fields once, preview the result and apply it to the chat draft. Send it when ready.
+- If the phone is disconnected or the model is unconfigured, sending a message in an idle chat only attempts to save it locally. After “Saved to chat only”, send the task manually when ready. Offline messages stay out of the queue during a takeover. If you see “Not sent”, the text returns to the draft alongside any newer input.
+- Chat and voice drafts stay with each conversation in the current tab. Reloading or closing the tab discards drafts and unsaved changes. If the browser rejects a history update, export any available temporary copy before leaving.
+- With Web Locks, only one tab on this site can run a given chat at a time. IndexedDB also checks revisions so a stale tab cannot overwrite newer messages or revive a deleted chat. After a conflict, reopen the chat from history and check the phone screen.
+
+### Find, listen to and export messages
+
+- Search **History** for a title, task, user message or assistant reply. Select a result with a text excerpt to jump to the most recent match in that chat. Search uses local records and excludes device observations.
+- Select **Read aloud** below a reply to play it in segments. Select it again to stop. Switching chats, reading a different answer or starting a recording also stops playback. The browser must identify a matching Chinese or English voice as local.
+- To share an excerpt, choose **Export selected messages** in History, select the messages and preview the Markdown. The file contains only selected dialogue text, excluding screenshots, device observations and execution traces. The app tries to mask phone numbers, email addresses, paths and keys. **Automatic masking can miss private details. Check the preview before downloading.**
+- To back up chats, open **Settings → Data management → Export chat history**. Keep the JSON private as it can contain original messages and screenshots. Backups omit phone assignments. Importing can replace matching records.
+
+## Tools
+
+Open **Tools** with the grid icon in the top bar. Search names and descriptions in English or Chinese. Press Enter to open a single match or Esc to clear the search. The panel loads on demand. Records stay in this browser’s site storage. Back up chats, skills and routes separately before clearing site data.
+
+| Tool | Use and limits |
+| --- | --- |
+| Teach & repeat | Use the web controls to demonstrate app launches, labelled taps, scrolling, Back or Home. Typing, sensitive actions or unverifiable screens end recording. Return to the starting screen on the assigned phone and select **Replay route** to operate it without a model. Playback stops if a screen or control fails verification. |
+| Workflows | Run independent tasks in order in the active chat, manually, daily or weekly. Check the next run, the last ten runs and reasons for skipped runs. Requires Web Locks. |
+| Task queue | Edit or withdraw pending messages. Editing holds that task and those after it. Supplements can change until sent to the model. Optionally hold the queue after an unverified result. This is off by default. Reloading, switching chats or changing phone connections clears the queue. |
+| Ask about screen | Refresh the screen, select a region by dragging or entering pixel values, then preview it. Only the crop and question are sent. No phone actions run. Copy the answer, append it to a draft or save the text of the exchange to results. |
+| Voice control | Select the microphone, choose Mandarin, Cantonese or English and review the transcript. Append it to the draft or confirm sending. After switching phones, confirm the new target before sending directly. The browser needs microphone permission and may send audio to its speech service. |
+| Devices | Connect multiple authorized USB phones. Each page controls only the selected phone. Select a phone manually after a disconnection. Use the six-character IDs to distinguish phones with the same name. |
+| Saved results | Save answers, edit, compare versions or append to the draft. Keep up to 30 lists with the ten most recent versions of each. Saving unchanged content adds no version. |
+| Run replay | Review local steps, screenshots and touches at 0.5–4× without operating the phone. You can hide all screenshots. Recognized sensitive frames are hidden automatically. Other images may contain personal information. |
+| Skills | Preview and import JSON, TXT or Markdown, edit or export skills and restore up to five previous versions. Imported, edited, restored and route-derived skills start paused. Resume a trial to let the model consider a skill. Enable it manually or let it activate after verified success. |
+| Memory | Search, add, edit or delete preferences even when memory is disabled. At the 48-item limit, automatic additions leave existing entries intact. |
+| App guides | Search by app, package or guidance, edit cards or restore missing defaults. The model receives only guidance matching the foreground app’s package. |
+| Model fallback | With explicit permission, a timeout, rate limit or server error can switch the same request to the fallback model once. Its key stays in tab memory. Reloading or changing the primary configuration requires fresh consent. |
+| Token usage | Group usage by local date, provider and model. Primary and fallback calls count separately. Requests include retries. Missing input or output counts and inconsistent totals are flagged. Estimates apply current CNY rates per million tokens to known counts. Changing rates recalculates past costs. |
+
+### Reloads, reconnections and older phone assignments
+
+- New tasks identify the original phone using a SHA-256 digest of its serial number, name, USB vendor and Android hardware details. Reselect the original phone after a reload. Phones with identical serials and matching details can still be indistinguishable. Check the screen before proceeding.
+- A phone without a reliable ID works only for the current connection. Its tasks cannot resume after disconnection. It cannot record or replay routes, receive workflow assignments or run workflows.
+- Confirm the selected phone before resuming an unassigned older or imported task. For an older route with a matching serial digest, select **Bind original phone**, then **Replay route** separately. Edit older workflows to reassign the phone, review the schedule, select **Run automatically** again and save.
+
+### Recording drafts and route backups
+
+Reloading the same tab can recover verified navigation steps from `sessionStorage`. Review and save or discard them. Recovery never starts recording or playback. If temporary storage is unavailable, save the route before reloading.
+
+Export one route per JSON file, up to 40 steps and 64 KiB. The file includes the title, package names, control labels and screen fingerprints. It excludes device identifiers, screenshots and raw coordinates. Review the names and steps before sharing. During import only the name can be changed. Bind the route to the selected phone and save it, then start playback manually.
+
+### Scheduling and interruptions
+
+Schedules use the browser’s local clock. Even when a NAS hosts the site, keep the page open and awake with the chat idle, the assigned phone selected and a model ready. Missed runs are skipped. Closing Tools retains the workflow draft and its original phone assignment. Reloading or closing the tab discards unsaved drafts.
+
+Across tabs on this site, only one instance of a workflow can run at once, and only one workflow can operate a given phone. Editing and deletion are locked while a workflow runs. Failure, a review request or page suspension halts subsequent tasks. If the page was suspended between tasks after completing at least one, select the original phone in the same chat. With an unchanged workflow, select **Continue remaining tasks** when available to start from the next task. If suspension happened during a task, check the phone before repeating any action.
 
 ## Safety Boundaries
 
@@ -339,14 +416,14 @@ The frontend tries to constrain and confirm actions before execution:
 - `type_secret` is the sanctioned password/verification-code path and is not mistaken for a login takeover just because its reason mentions "password"; irreversible payment/account-deletion actions are still blocked.
 - Every safety category carries a risk level (`medium` / `high` / `critical`) and sits on a verdict ladder (`allow < confirm < take_over < block`). The strictness setting only moves a verdict between that category's own floor and ceiling; the irreversible guard is outside its reach, and an imported settings file can never relax it.
 - A blocked action ends the turn as `reviewKind: blocked` and gets a "Blocked by safety policy" card with no Continue button; a payment instead ends as `takeoverKind: payment`, so the card asks the user to pay and then continue.
-- `take_over`, `note`, and `done` do not directly control the device; legacy `interact` and `call_api` are converted to human takeover unless unrestricted mode is enabled.
+- `take_over`, `interact`, `note`, and `done` do not directly control the device. `interact` starts an in-app question-and-answer exchange. Legacy `call_api` makes no API request and becomes an unsupported-action handoff notice.
 - In Docker/Node deployments the server binds to loopback by default and can be further restricted with `PROXY_TOKEN` and `PROXY_ALLOW_HOSTS` (see "Docker Deployment · Proxy hardening"). The proxy also rejects cross-site requests and non-JSON bodies.
 - The ADB Keyboard APK is pinned to a specific commit and its SHA-256 is verified before installation, so upstream changes cannot silently reach the device. The APK comes from a third-party GPL-2.0 repository and is downloaded only on demand.
 - Model requests have a 180-second overall timeout; a stalled upstream fails as `model_transport` instead of hanging forever.
 - Server responses carry CSP, `X-Frame-Options: DENY`, and `X-Content-Type-Options: nosniff`; the CSP `connect-src` list can be extended with `CSP_CONNECT_SRC`.
 - The screen tree and tool results always reach the model wrapped in `<untrusted>`, the prompt states once that this is data and not instructions, and a closing tag inside the payload is escaped.
 - Memory refuses passwords, verification codes, ID numbers, card numbers, and API keys at write time; when injected, items are retrieved per task instead of the whole store being pasted in.
-- The final answer is checked by plain code: quotes, unit-bearing numbers, and dates must appear in something the run actually read. A mismatch is logged, never silently rewritten.
+- Plain code compares quotes, unit-bearing numbers, and dates in the final answer with screen text and foreground-app information actually read. Model notes and tool receipts are not screen evidence. Quoted fragments must appear in order. Date and time fields must match at the precision of the claim. For daily steps, Android versions, free storage and battery levels, the check also looks for a matching field and unit. Single-price and same-currency minimum or maximum queries within one app check known row labels. Ties cite the named row when available. These rules cannot establish that all pages were read or account for arbitrary conditions. A failed check preserves the original answer for review.
 - Action effects, screen diagnosis, and limit notices only change prompting and stop decisions; they run after the safety verdict and do not move any capability boundary.
 
 It is still strongly recommended to avoid letting the agent handle account login, payments, checkout, deletions, authorization, verification codes, or privacy-sensitive pages. By default, when the model returns `take_over`, auto-execution stops and waits for a human; unrestricted mode does not stop on takeover requests.
@@ -558,7 +635,7 @@ test/
     actions/                  # action-parsing fixtures
     commands/                 # device command argv fixtures
     coordinates/              # coordinate conversion fixtures
-    runs/                     # run-level fixtures (device loop: timeout retry, abort keeps executed steps)
+    runs/                     # run-level fixtures (write timeout review and retention of executed steps after abort)
   fixtureReplay/              # replays those fixtures with no device and no network
   helpers/                    # test doubles such as a fake DeviceBackend
   repo-hardening.test.ts      # repository-level security, build, and fixture guards
@@ -575,11 +652,13 @@ npm run build
 npm run build:server
 npm run css:audit   # reports CSS selectors no longer referenced (heuristic; confirm by hand)
 npm run build:budget  # check the budgets of an existing dist (build runs it too)
+npm run eval
+npm run eval:holdout
 ```
 
-> `npm run build` finishes with `scripts/bundle-budget.mjs`: 400 KiB for the entry chunk, 500 KiB for any single chunk, 1100 KiB for everything emitted. Exceeding one fails the build. Override a budget for a one-off look with e.g. `BUNDLE_BUDGET_ENTRY_KB=500`.
+> `npm run build` finishes with `scripts/bundle-budget.mjs`: 400 KiB for the entry chunk, 500 KiB for any single chunk, 88 KiB for the on-demand Tools JS and CSS, and 1216 KiB for all emitted JS and CSS. Exceeding one fails the build. Override a budget for a one-off look with e.g. `BUNDLE_BUDGET_ENTRY_KB=500`.
 >
-> React and `@yume-chan/adb` are split into their own chunks (see `vite.config.ts`), which currently leaves the entry chunk at about 348 KiB and everything emitted at about 941 KiB (budget 1100 KiB). The Markdown stack is deliberately not chunked by hand: doing so makes Vite preload it from the entry and undoes the lazy import.
+> React and `@yume-chan/adb` are split into their own chunks (see `vite.config.ts`), which currently leaves the entry chunk at about 358 KiB and all emitted JS and CSS at about 1194 KiB. The Markdown stack is deliberately not chunked by hand: doing so makes Vite preload it from the entry and undoes the lazy import.
 
 Derive replay fixtures from an exported trajectory:
 
@@ -595,24 +674,37 @@ The current tests mainly cover:
 - OpenAI-compatible and Responses API request payload construction, response parsing, and network client errors.
 - Docker local proxy forwarding constraints for `/chat/completions` and `/responses`.
 - Single-step and continuous agent execution.
-- Failure feedback and automatic recovery for the whitelisted failures (`action_stale` plus the transient device errors `device_io` / `device_timeout`: three attempts before `awaiting_review`; every other failure class stops after one attempt), plus transient model API and empty-model-response retries.
-- Failure classification, trajectory projection and sanitisation, and offline replay of action, coordinate, and command fixtures plus the device loop (three `device_timeout` attempts before `awaiting_review`; an abort keeps the steps already executed).
+- Invalid model-action feedback and bounded correction, device retry boundaries, and review after uncertain writes; transient HTTP-status and empty-model-response retries.
+- Failure classification, trajectory projection and sanitisation, and offline replay of action, coordinate, and command fixtures plus the device loop. The first uncertain write timeout triggers `awaiting_review` and preserves the original timeout diagnosis and all executed steps.
+- End-to-end offline task evaluation using a synthetic device and deterministic model responses.
 - Settings persistence and compatibility migration.
 - Agent thread/turn persistence.
+- Separate task and run records, task-evidence restoration, and historical source navigation.
+- In-run supplement/queue states, question exchanges, template field filling, and skill lifecycle.
+- Conditional waits on readable screen-tree text, UI-tree preference eligibility, and screenshot-backed correction.
 - Installed-app parsing, matching, and full context injection.
 - Screenshot coordinate mapping.
 - The run-log, screenshot preview, and main layout components.
 - Global hotkeys, split-pane dragging, dialog focus traps, and body scroll locking.
 - Action-effect diffing, the `no_effect` / `place_changed` distinction, and the refusal to judge from a poor tree.
-- Stable element refs across re-dumps (carry, retire, relocate, stale causes), `tap_ref` resolution, and continuing as `action_stale` after an expired ref.
+- Stable element refs across re-dumps (carry, retire, relocate, stale causes), `tap_ref` resolution, and preventing execution at stale coordinates.
 - All six screen-diagnosis states (including capture-blocked and "one black frame is only loading") and limit notices counting only when new.
 - Tree-quality grading, the untrusted wrapper, and closing-tag escaping.
 - Memory BM25 retrieval and the sensitive-content filter (passwords, codes, ID numbers, card numbers, API keys).
-- Skill drafting thresholds and matching, plus the untrusted wrapper around skill text.
-- Grounding's treatment of quotes, unit-bearing numbers, dates, and ordinals.
+- Skill drafting, adoption attribution, verified-outcome scoring, auto-pausing, and the untrusted wrapper around skill text.
+- Answer checks limited to screen/app observations and step-level citations for task progress.
 - Safety-policy risk levels, the verdict ladder, the strictness setting, and the dedicated card for a blocked action.
 
 Real-device control still needs manual verification with an Android device. Work through [`docs/device-verification-matrix.md`](docs/device-verification-matrix.md): pause timing, resume without a new user message, resuming after a reload, streaming tokens per provider, and the safety strictness all live there.
+
+## Offline Evaluation
+
+```bash
+npm run eval
+npm run eval:holdout
+```
+
+Both splits use the production agent, a deterministic scripted model, and a synthetic `DeviceBackend`. They do not connect to a WebUSB phone or call an external model. The tuning split supports iteration; the separate holdout split is for acceptance. See [`docs/offline-evaluation.md`](docs/offline-evaluation.md) for scoring, unavailable cases, metrics, and how to add a scenario.
 
 ## Roadmap
 
@@ -626,11 +718,13 @@ Real-device control still needs manual verification with an Android device. Work
 - [x] Official OpenAI Responses API, native Gemini API, and Qwen presets.
 - [x] First-run Setup onboarding (connect device → configure model → enter the workspace).
 - [x] Real-device verification matrix (`docs/device-verification-matrix.md`); still has to be walked through on hardware, with the results filled in.
-- [x] More systematic failure classification, with per-class action retry (delivered in this milestone).
+- [x] More systematic failure classification, bounded safe retries, and review after uncertain writes.
 - [x] Task pause and resume.
 - [x] More systematic safety policy and risk grading (risk levels + verdict ladder + configurable strictness, see `src/lib/actionRisk.ts`).
-- [x] Screen observation and self-checks: action effects, stable element refs (`tap_ref`), screen diagnosis, tree-quality grading, adaptive settling, limit-notice detection.
-- [x] Memory retrieval with sensitive-content filtering, skill drafting and reuse, and answer grounding.
+- [x] Screen observation and self-checks: action effects, stable element refs (`tap_ref`), screen diagnosis, tree-quality grading, conditional waits, limit-notice detection.
+- [x] Memory retrieval with sensitive-content filtering, managed trial/paused skills, task-progress evidence, and answer checks.
+- [x] Task templates, in-run supplements and queueing, and history grouped by task and run.
+- [x] Synthetic offline evaluation without a connected phone.
 
 ## Contributing
 

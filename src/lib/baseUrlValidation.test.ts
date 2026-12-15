@@ -55,7 +55,7 @@ describe('Test connection with a relative Base URL', () => {
   })
 
   it('still sends the request for a valid absolute Base URL', async () => {
-    const fetcher = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }))
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ choices: [] }), { status: 200 }))
 
     const result = await testModelConnection({
       fetcher: fetcher as never,

@@ -10,6 +10,9 @@ type MarkdownContentProps = {
 }
 
 const markdownComponents: Components = {
+  table({ children }) {
+    return <div className="markdown-scroll"><table>{children}</table></div>
+  },
   a({ children, href, ...props }) {
     const isExternal = href ? /^https?:\/\//i.test(href) : false
 

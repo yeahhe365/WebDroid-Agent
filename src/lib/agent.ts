@@ -24,7 +24,6 @@ import {
 import { createUnknownDeviceState } from './deviceState'
 import type {
   AgentConversationMessage,
-  AgentHistoryItem,
   CompletionRequest,
   ModelConfig,
   ModelTokenUsage,
@@ -43,8 +42,8 @@ import {
   recordThreadScreenshot,
   recordThreadTurnEffect,
   recordThreadFinalResponse,
+  recordThreadStatus,
   recordThreadTurnExecution,
-  recordThreadUserMessage,
   startThreadTurn,
   updateThreadDeviceSnapshot,
   type AgentRecalledScreenshot,
@@ -52,6 +51,7 @@ import {
   type QueuedUserMessage,
   type ReviewKind,
 } from './agentThread'
+import { beginThreadRun, taskMessages, taskTurns, threadWriteCheckpoint } from './taskRuns'
 import {
   createDefaultActionToolRegistry,
   type ActionToolSignature,
@@ -62,6 +62,7 @@ import { isAbortError, throwIfAborted, withAbort } from './abortSignal'
 import {
   classifyThrownFailure,
   isAutoRecoverableExecutionFailure,
+  isDeviceWriteOutcomeUnknown,
   type FailureClass,
 } from './failureTaxonomy'
 import type { ActionSafetyDecision } from './actionSafetyPolicy'
@@ -77,8 +78,12 @@ import {
 } from './screenDiagnosis'
 import { looksBlankScreenshot } from './screenshotBlank'
 import { EvidenceLedger } from './evidenceLedger'
-import { checkGrounding, type GroundingResult } from './grounding'
+import type { GroundingResult } from './grounding'
 import type { DeviceScreenTree } from '../adapters/deviceTypes'
+import { reviewAnswer, type AnswerReview } from './answerReview'
+import { LoopGuard } from './loopGuard'
+import { canUseTreeOnly } from './treeQuality'
+import { formatTaskProgress, updateTaskProgress, type TaskProgressItem } from './taskProgress'
 
 const MAX_AUTO_RECOVERABLE_EXECUTION_FAILURES = 2
 const RUN_RESULT_MODEL_OUTPUT_MAX_LENGTH = 4000
@@ -123,6 +128,10 @@ export type AgentStep = {
   limitNotice?: string
   /** The dump the model was shown; kept for the next step's comparison, never persisted. */
   screenTree?: DeviceScreenTree
+  /** In-memory only. Index -> stable ref from the exact tree displayed to the model. */
+  screenRefs?: ReadonlyMap<number, string>
+  elementRefs?: ElementRefStabilizer
+  progress?: TaskProgressItem[]
 }
 
 export type AgentDeviceSnapshot = {
@@ -138,6 +147,9 @@ export type RunAgentStepInput = {
   modelConfig: ModelConfig
   actionProtocol?: ActionProtocol
   task: string
+  loopWarning?: string
+  progress?: readonly TaskProgressItem[]
+  onMessagesApplied?: (ids: readonly string[], step: number) => void
   unrestrictedMode?: boolean
   session?: AgentSession
   appCards?: AppCardMap
@@ -177,18 +189,23 @@ export type AgentRunStatus =
 export type AgentRunResult = {
   status: AgentRunStatus
   steps: AgentStep[]
+  /** The run can require manual verification while its step retains the transport error. */
+  failureClass?: FailureClass
   reason?: string
   finalResponse?: string
   reviewKind?: ReviewKind
   takeoverKind?: TakeOverKind
   /** Code-checked grounding of the final answer against what was actually read. */
   grounding?: GroundingResult
+  review?: AnswerReview
 }
 
 export type AgentRunnerInput = {
   modelConfig: ModelConfig
   actionProtocol?: ActionProtocol
   task: string
+  /** Stable identity allocated when this task run starts. */
+  runId?: string
   autoExecute: boolean
   maxSteps: number
   session?: AgentSession
@@ -200,8 +217,11 @@ export type AgentRunnerInput = {
   onMemoryItem?: (information: string) => void
   signal?: AbortSignal
   onSnapshot?: (snapshot: AgentDeviceSnapshot) => void | Promise<void>
+  onMessagesApplied?: (ids: readonly string[], step: number) => void
   onStep?: (step: AgentStep) => void | Promise<void>
-  onExecuted?: (step: AgentStep, result: string) => void | Promise<void>
+  onBeforeDeviceWrite?: () => void | Promise<void>
+  onExecuted?: (step: AgentStep, result: string, success: boolean) => void | Promise<void>
+  onIrreversibleBlocked?: (action: AgentAction, message: string) => void
   onFinalResponse?: (response: string) => void | Promise<void>
   confirmSensitiveAction?: ExecuteActionOptions['confirmSensitiveAction']
   unrestrictedMode?: boolean
@@ -222,6 +242,9 @@ export type CreateAgentRunnerInput = {
 export type AgentSession = AgentThread
 
 export type RecordAgentStepOptions = {
+  status?: 'awaiting_review' | 'executed' | 'done'
+  review?: AnswerReview
+  progress?: TaskProgressItem[]
   memoryEnabled?: boolean
   onMemoryItem?: (information: string) => void
 }
@@ -240,20 +263,7 @@ export function createAgentSession(task: string): AgentSession {
   return createAgentThread(task)
 }
 
-export function addUserMessage(session: AgentSession, message: string) {
-  return recordThreadUserMessage(session, message)
-}
-
-export function queueUserMessage(session: AgentSession, message: string): QueuedUserMessage {
-  const entry = addUserMessage(session, message)
-  const queued = {
-    id: entry.id,
-    message: entry.content,
-    queuedAtStep: session.stepNumber,
-  }
-  session.pendingUserMessages.push(queued)
-  return queued
-}
+export { recordThreadUserMessage as addUserMessage, queueThreadUserMessage as queueUserMessage } from './agentThread'
 
 export function nextAgentStepIndex(session: AgentSession) {
   const latestHistoryStep = Math.max(0, ...session.history.map((item) => item.step))
@@ -265,9 +275,16 @@ export function recordAgentStep(
   session: AgentSession,
   step: AgentStep,
   executionResult?: string,
-  success = executionResult === undefined ? undefined : true,
+  success?: boolean,
   options: RecordAgentStepOptions = {},
 ) {
+  // A loop-guard reason describes a step that never ran. It is not evidence
+  // of a successful execution and must not affect outcomes or memory.
+  const awaitingReview = options.status === 'awaiting_review'
+  const memoryEnabled = !awaitingReview && options.memoryEnabled
+  if (executionResult !== undefined && !awaitingReview) {
+    success ??= true
+  }
   step.executionResult = executionResult
   session.stepNumber = Math.max(session.stepNumber, step.index)
   updateSessionDeviceSnapshot(session, {
@@ -280,7 +297,10 @@ export function recordAgentStep(
     const turn = recordThreadTurnExecution(session, step.turnId, {
       executionResult,
       toolName: step.toolName,
-      memoryEnabled: options.memoryEnabled,
+      status: options.status,
+      ...(options.review ? { review: options.review } : {}),
+      ...(options.progress ? { progress: options.progress } : {}),
+      memoryEnabled,
       timing: step.timing,
       success,
       ...(step.failureClass ? { failureClass: step.failureClass } : {}),
@@ -289,7 +309,7 @@ export function recordAgentStep(
       ...(step.reviewKind ? { reviewKind: step.reviewKind } : {}),
       ...(step.deviceCommands ? { deviceCommands: step.deviceCommands } : {}),
     })
-    if (options.memoryEnabled && turn.action.action === 'note' && success !== false) {
+    if (memoryEnabled && turn.action.action === 'note' && success !== false) {
       const message = turn.action.message.trim()
       if (message) {
         options.onMemoryItem?.(message)
@@ -302,7 +322,7 @@ export function recordAgentStep(
   session.lastActionPreview = step.preview
   session.lastExecutionResult = executionResult
   if (
-    options.memoryEnabled &&
+    memoryEnabled &&
     step.action.action === 'note' &&
     success !== false &&
     step.action.message.trim()
@@ -313,9 +333,11 @@ export function recordAgentStep(
     }
   }
   if (step.action.action === 'done') {
-    session.finished = true
-    session.success = true
-    session.progressSummary = step.action.summary ?? step.action.reason ?? 'Task completed.'
+    if (!awaitingReview) {
+      session.finished = true
+      session.success = true
+      session.progressSummary = step.action.summary ?? step.action.reason ?? 'Task completed.'
+    }
   }
   session.history.push({
     step: step.index,
@@ -330,7 +352,7 @@ export function recordAgentStep(
     }
   }
   if (executionResult) {
-    session.messages.push(createConversationMessage('observation', executionResult))
+    session.messages.push(createConversationMessage('observation', executionResult, session.taskId))
   }
   compactThreadContext(session)
 }
@@ -343,61 +365,90 @@ export function recordAgentStepExecutionDuration(step: AgentStep, executionMs: n
   step.timing.totalMs = Math.max(0, step.timing.totalMs - previousExecutionMs + roundedExecutionMs)
 }
 
-export async function recordAgentFinalResponse({
-  client,
-  modelConfig,
-  session,
-  signal,
-  task,
-}: {
+type FinalizeDoneInput = {
   client: OpenAiClient
   modelConfig: ModelConfig
   session: AgentSession
   signal?: AbortSignal
   task: string
-}) {
-  throwIfAborted(signal)
-  const fallback = session.progressSummary.trim() || 'Task completed.'
-  let finalResponse = fallback
-  let finalUsage: ModelTokenUsage | undefined
+  step: AgentStep
+  runId?: string
+  ledger?: EvidenceLedger
+  steps?: AgentStep[]
+  stalled?: boolean
+}
 
+/** Generate against a provisional summary. Publish only after checking ownership and evidence. */
+export async function finalizePendingDoneStep({
+  client, modelConfig, session, signal, task, step,
+  runId = step.runId ?? session.currentRunId, ledger, steps = [], stalled,
+}: FinalizeDoneInput): Promise<AgentRunResult> {
+  throwIfAborted(signal)
+  if (step.action.action !== 'done') throw new Error('Expected a final answer.')
+  const taskId = session.taskId
+  const turn = step.turnId ? session.turns.find((item) => item.id === step.turnId) : undefined
+  const current = () => session.currentRunId === runId && session.taskId === taskId &&
+    (!step.turnId || (turn && turn.taskId === taskId && turn.runId === runId && turn === session.turns.at(-1)))
+  if (!current() || turn?.review) return { status: 'stopped', steps }
+  if (session.pendingUserMessages.length) return { status: 'paused', steps }
+  const fallback = step.action.summary?.trim() || step.action.reason?.trim() || 'Task completed.'
+  let finalResponse = fallback
   if (client.completeFinalResponse) {
+    const startedAt = now()
     try {
-      finalResponse =
-        (
-          await withAbort(
-            client.completeFinalResponse({
-              ...modelConfig,
-              task,
-              conversation: session.messages.map((message) => ({ ...message })),
-              history: session.history.map((item) => ({ ...item })),
-              currentApp: session.currentApp,
-              deviceState: session.deviceState,
-              progressSummary: session.progressSummary,
-              signal,
-              onUsage: (usage) => {
-                finalUsage = usage
-              },
-            }),
-            signal,
-          )
-        ).trim() || fallback
+      const answer = await withAbort(client.completeFinalResponse({
+        ...modelConfig,
+        task,
+        conversation: [
+          ...taskMessages(session).map((message) => ({ ...message })),
+          createConversationMessage('assistant', fallback, taskId, runId),
+        ],
+        history: session.history.map((item) => ({ ...item })),
+        currentApp: step.currentApp,
+        deviceState: step.deviceState,
+        progressSummary: fallback,
+        signal,
+        onUsage: (usage) => {
+          step.usage = mergeTokenUsage(step.usage, usage)
+          if (turn) turn.usage = step.usage
+        },
+      }), signal)
+      finalResponse = answer.trim() || fallback
     } catch (caught) {
-      if (isAbortError(caught)) {
-        throw caught
-      }
-      finalResponse = fallback
+      if (isAbortError(caught)) throw caught
+      // If optional rewriting fails, the original answer still needs the same checks.
+    } finally {
+      const duration = elapsed(startedAt)
+      step.timing.modelMs += duration
+      step.timing.totalMs += duration
     }
   }
-
   throwIfAborted(signal)
-  if (finalUsage && session.turns.length > 0) {
-    const lastTurn = session.turns[session.turns.length - 1]
-    lastTurn.usage = mergeTokenUsage(lastTurn.usage, finalUsage)
+  if (!current()) return { status: 'stopped', steps }
+  if (session.pendingUserMessages.length) return { status: 'paused', steps }
+  if (!ledger) {
+    ledger = new EvidenceLedger()
+    ledger.restore(session.taskEvidence)
+    ledger.observe(step)
+    session.taskEvidence = ledger.snapshot()
   }
-  const message = recordThreadFinalResponse(session, finalResponse)
-  compactThreadContext(session)
-  return message.content
+  const review = reviewAnswer({ ledger, answer: finalResponse, task, steps: [...steps, step], stalled })
+  const done = review.verified || review.reason === 'unchecked'
+  const status = done ? 'done' : 'awaiting_review'
+  step.reviewKind = done ? undefined : review.reason === 'limit' ? 'limit' : 'answer'
+  recordAgentStep(session, step, undefined, undefined, { status, review, progress: step.progress })
+  recordThreadFinalResponse(session, finalResponse, { taskId, runId })
+  session.finished = done
+  session.success = review.verified
+  session.progressSummary = done ? finalResponse : ''
+  if (turn) turn.success = review.verified
+  const reason = done ? undefined : step.limitNotice ?? review.reason
+  recordThreadStatus(session, status, done ? finalResponse : reason, { reviewKind: step.reviewKind })
+  return {
+    status, finalResponse, grounding: review.grounding, review,
+    steps: [...steps, retainStepForRunResult(step)],
+    ...(done ? {} : { reviewKind: step.reviewKind, reason }),
+  }
 }
 
 function mergeTokenUsage(
@@ -420,6 +471,9 @@ export async function runAgentStep({
   modelConfig,
   actionProtocol = 'webdroid_json',
   task,
+  loopWarning,
+  progress,
+  onMessagesApplied,
   session,
   appCards = createDefaultAppCards(),
   customTools,
@@ -432,7 +486,7 @@ export async function runAgentStep({
   secrets,
   signal,
   unrestrictedMode,
-  elementRefs,
+  elementRefs = new ElementRefStabilizer(),
   observation,
   previousStep,
   skillPrompt,
@@ -462,7 +516,7 @@ export async function runAgentStep({
   )
   const installedApps = await getInstalledAppsOrEmpty(device, signal)
   const screenTree = await getScreenTreeOrUndefined(device, signal)
-  const refs = screenTree ? elementRefs?.next(screenTree) : undefined
+  const refs = screenTree ? elementRefs.next(screenTree) : undefined
   const screenCheck = classifyScreen(
     screenFactsFrom({
       tree: screenTree,
@@ -502,17 +556,29 @@ export async function runAgentStep({
   const appCard = resolveAppCard(appCards, deviceState.packageName)
   const promptCustomTools = customToolDescriptors(customTools ?? [])
   const promptSecrets = secretDescriptors(secrets ?? [])
+  const conversation = session ? taskMessages(session) : undefined
+  const latestMessage = conversation && latestUserMessage(conversation)
+  const userMessages = conversation?.filter((message) => message.role === 'user').map((message) => message.content) ?? []
+  const treeOnly = canUseTreeOnly({
+    enabled: Boolean(modelConfig.preferScreenTree && refs?.size),
+    tree: screenTree,
+    screen: screenshot.screen,
+    task,
+    userMessages,
+    hasRecalledScreenshots: Boolean(recalledScreenshot),
+  })
   const builtContext = buildAgentPromptContext({
     thread: session,
     actionProtocol,
     task,
-    latestUserMessage: session ? latestUserMessage(session.messages) : undefined,
+    latestUserMessage: latestMessage,
     pendingUserMessages: pendingUserMessages.map((message) => message.message),
     screen: modelScreenshot.screen,
     deviceScreen: screenshot.screen,
     currentApp,
     deviceState,
     screenTree,
+    treeOnly,
     appCard,
     customTools: promptCustomTools,
     installedApps,
@@ -526,13 +592,20 @@ export async function runAgentStep({
     ...(refs ? { refs } : {}),
     ...(skillPrompt ? { skillPrompt } : {}),
   })
-  const promptContext = builtContext.text
+  const decorateContext = (text: string) => [
+    text,
+    ...(progress?.length ? [formatTaskProgress(progress)] : []),
+    ...(loopWarning ? [`<progress_warning>${loopWarning}</progress_warning>`] : []),
+  ].join('\n')
+  const promptContext = decorateContext(builtContext.text)
+  const withScreenshot = builtContext.withScreenshot
+  const visualContext = withScreenshot ? () => decorateContext(withScreenshot()) : undefined
   let modelUsage: ModelTokenUsage | undefined
   const completionRequest: CompletionRequest = {
     ...modelConfig,
     actionProtocol,
     task,
-    conversation: session?.messages,
+    conversation,
     recalledScreenshots: recalledScreenshot
       ? [toPromptScreenshotAttachment(recalledScreenshot)]
       : undefined,
@@ -542,6 +615,7 @@ export async function runAgentStep({
     currentApp,
     deviceState,
     screenTree,
+    treeOnly,
     history: builtContext.history,
     appCard,
     customTools: promptCustomTools,
@@ -554,89 +628,66 @@ export async function runAgentStep({
     unrestrictedMode,
     signal,
     onUsage: (usage) => {
-      modelUsage = usage
+      modelUsage = mergeTokenUsage(modelUsage, usage)
     },
   }
-  let modelOutput = await completeActionWithEmptyContentRetry(client, completionRequest)
-  let modelMs = elapsed(modelStartedAt)
-  let parseStartedAt = now()
-  let action = parseActionOrError(modelOutput, modelScreenshot.screen, actionProtocol)
-  let parseMs = elapsed(parseStartedAt)
-
-  if (action instanceof Error) {
-    if (!isRecoverableActionValidationError(action)) {
-      throw action
+  let modelOutput = ''
+  let parseMs = 0
+  let modelMs = 0
+  const invalid = (error: Error) => createInvalidModelActionError({
+    error, index, runId, task, session, recalledScreenshot, promptContext,
+    screenshot: retainedScreenshot, currentApp, deviceState, modelOutput, latestMessage,
+    usage: modelUsage,
+    timing: { captureMs, currentAppMs, modelMs, parseMs, totalMs: elapsed(startedAt) },
+  })
+  let action: AgentAction | Error
+  try {
+    const completion = await completeActionWithEmptyContentRetry(client, completionRequest, visualContext)
+    modelOutput = completion.output
+    modelMs = elapsed(modelStartedAt)
+    const parseStartedAt = now()
+    action = parseActionOrError(modelOutput, modelScreenshot.screen, actionProtocol)
+    parseMs = elapsed(parseStartedAt)
+    if (completion.treeOnly && !(action instanceof Error) && needsCoordinates(action)) {
+      action = new ActionValidationError('A tree-only request requires tap_ref. Recheck the attached image before using coordinates.')
     }
-    if (!client.repairAction) {
-      throw createInvalidModelActionError({
-        error: action,
-        index,
-        runId,
-        task,
-        session,
-        pendingUserMessages,
-        recalledScreenshot,
-        promptContext,
-        screenshot: retainedScreenshot,
-        currentApp,
-        deviceState,
-        modelOutput,
-        timing: {
-          captureMs,
-          currentAppMs,
-          modelMs,
-          parseMs,
-          totalMs: elapsed(startedAt),
-        },
-      })
-    }
-
-    const repairStartedAt = now()
-    modelOutput = await withAbort(
-      client.repairAction({
+    if (action instanceof Error && isRecoverableActionValidationError(action) && client.repairAction) {
+      const repairStartedAt = now()
+      modelOutput = await withAbort(client.repairAction({
         ...completionRequest,
+        ...(visualContext ? {
+          promptContext: visualContext(), treeOnly: false,
+        } : {}),
         invalidOutput: modelOutput,
         validationError: action.message,
-      }),
-      signal,
-    )
-    modelMs += elapsed(repairStartedAt)
-
-    parseStartedAt = now()
-    try {
-      action = parseModelAction(modelOutput, modelScreenshot.screen, actionProtocol)
-    } catch (caught) {
-      parseMs += elapsed(parseStartedAt)
-      if (isRecoverableActionValidationError(caught)) {
-        throw createInvalidModelActionError({
-          error: caught,
-          index,
-          runId,
-          task,
-          session,
-          pendingUserMessages,
-          recalledScreenshot,
-          promptContext,
-          screenshot: retainedScreenshot,
-          currentApp,
-          deviceState,
-          modelOutput,
-          timing: {
-            captureMs,
-            currentAppMs,
-            modelMs,
-            parseMs,
-            totalMs: elapsed(startedAt),
-          },
-        })
-      }
-      throw caught
+      }), signal)
+      modelMs += elapsed(repairStartedAt)
+      const retryParseStartedAt = now()
+      action = parseActionOrError(modelOutput, modelScreenshot.screen, actionProtocol)
+      parseMs += elapsed(retryParseStartedAt)
     }
-    parseMs += elapsed(parseStartedAt)
+  } catch (caught) {
+    // Preserve receipts from a failed request without converting transport failures to retries.
+    if (modelUsage && session && !isAbortError(caught)) {
+      modelMs = elapsed(modelStartedAt) - parseMs
+      const failed = invalid(new Error('Model request failed.')).step
+      failed.failureClass = classifyThrownFailure(caught)
+      recordAgentStep(session, failed, 'Model request failed.', false)
+    }
+    throw caught
+  }
+  if (action instanceof Error) {
+    if (isRecoverableActionValidationError(action)) throw invalid(action)
+    throw action
   }
 
   const executionAction = mapActionCoordinates(action, modelScreenshot.screen, screenshot.screen)
   const preview = buildActionPreview(action)
+  // A generic takeover request can still be identified from the phone screen.
+  // Save it on the step so the same card is available after a page reload.
+  const takeoverKind = action.action === 'take_over'
+    ? action.kind ?? screenCheck.takeoverKind
+    : undefined
   const timing = {
     captureMs,
     currentAppMs,
@@ -649,7 +700,7 @@ export async function runAgentStep({
         index,
         runId,
         task,
-        latestUserMessage: latestUserMessage(session.messages),
+        latestUserMessage: latestMessage,
         promptContext,
         deviceSnapshot: { currentApp, deviceState, screenshot: retainedScreenshot },
         modelOutput,
@@ -672,6 +723,7 @@ export async function runAgentStep({
       screenshot: retainedScreenshot,
     })
     markPendingUserMessagesConsumed(session, pendingUserMessages)
+    if (pendingUserMessages.length) onMessagesApplied?.(pendingUserMessages.map((entry) => entry.id), index)
   }
 
   return {
@@ -688,11 +740,12 @@ export async function runAgentStep({
     preview,
     timing,
     usage: modelUsage,
-    ...(action.action === 'take_over' && action.kind ? { takeoverKind: action.kind } : {}),
+    ...(takeoverKind ? { takeoverKind } : {}),
     ...(actionEffect ? { actionEffect } : {}),
     ...(screenCheck.state === 'normal' ? {} : { screenCheck }),
     ...(limitNotice ? { limitNotice } : {}),
     ...(screenTree ? { screenTree } : {}),
+    ...(refs ? { screenRefs: refs, elementRefs } : {}),
   }
 }
 
@@ -702,7 +755,6 @@ function createInvalidModelActionError({
   runId,
   task,
   session,
-  pendingUserMessages,
   recalledScreenshot,
   promptContext,
   screenshot,
@@ -710,13 +762,16 @@ function createInvalidModelActionError({
   deviceState,
   modelOutput,
   timing,
+  usage,
+  latestMessage,
 }: {
-  error: ActionValidationError
+  error: Error
+  usage?: ModelTokenUsage
+  latestMessage?: string
   index: number
   runId?: string
   task: string
   session?: AgentSession
-  pendingUserMessages: readonly QueuedUserMessage[]
   recalledScreenshot?: AgentRecalledScreenshot
   promptContext: string
   screenshot: DeviceScreenshot
@@ -731,7 +786,7 @@ function createInvalidModelActionError({
         index,
         runId,
         task,
-        latestUserMessage: latestUserMessage(session.messages),
+        latestUserMessage: latestMessage,
         promptContext,
         deviceSnapshot: { currentApp, deviceState, screenshot },
         modelOutput,
@@ -739,6 +794,7 @@ function createInvalidModelActionError({
         executionAction: invalidAction,
         preview: INVALID_MODEL_ACTION_PREVIEW,
         timing,
+        usage,
       })
     : undefined
 
@@ -753,7 +809,6 @@ function createInvalidModelActionError({
       deviceState,
       screenshot,
     })
-    markPendingUserMessagesConsumed(session, pendingUserMessages)
   }
 
   return new InvalidModelActionError(error.message, {
@@ -769,6 +824,7 @@ function createInvalidModelActionError({
     executionAction: invalidAction,
     preview: INVALID_MODEL_ACTION_PREVIEW,
     timing,
+    usage,
   })
 }
 
@@ -792,12 +848,20 @@ function parseActionOrError(
   }
 }
 
+function needsCoordinates(action: AgentAction): boolean {
+  if (action.action === 'sequence') return action.actions.some(needsCoordinates)
+  if (action.action === 'repeat') return needsCoordinates(action.actionToRepeat)
+  return ['tap', 'swipe', 'long_press', 'double_tap'].includes(action.action)
+}
+
 async function completeActionWithEmptyContentRetry(
   client: OpenAiClient,
   request: CompletionRequest,
+  visualContext?: () => string,
 ) {
   try {
-    return await withAbort(client.completeAction(request), request.signal)
+    const output = await withAbort(client.completeAction(request), request.signal)
+    return { output, treeOnly: request.treeOnly }
   } catch (caught) {
     if (isAbortError(caught)) {
       throw caught
@@ -806,14 +870,15 @@ async function completeActionWithEmptyContentRetry(
       throw caught
     }
 
-    return withAbort(
+    const output = await withAbort(
       client.completeAction({
         ...request,
-        conversation: [],
+        conversation: request.conversation?.filter((message) => message.role === 'user'),
         history: request.history?.slice(-6),
         stream: false,
+        treeOnly: false,
         promptContext: [
-          request.promptContext,
+          visualContext?.() ?? request.promptContext,
           emptyContentRetryInstruction(request.actionProtocol),
         ]
           .filter(Boolean)
@@ -821,6 +886,7 @@ async function completeActionWithEmptyContentRetry(
       }),
       request.signal,
     )
+    return { output, treeOnly: false }
   }
 }
 
@@ -845,325 +911,139 @@ export function createAgentRunner({
   client,
   toolRegistry = createDefaultActionToolRegistry(),
 }: CreateAgentRunnerInput) {
-  return {
-    async run(input: AgentRunnerInput): Promise<AgentRunResult> {
-      const steps: AgentStep[] = []
-      const session = input.session ?? createAgentSession(input.task)
-      const startIndex = nextAgentStepIndex(session)
-      const runId = createRunId()
-      let recoverableExecutionFailures = 0
-      let consecutiveModelErrors = 0
-      // One stabilizer per run: refs must survive re-dumps, but must not leak
-      // into the next run and resolve against a screen that is long gone.
-      const elementRefs = new ElementRefStabilizer()
-      // Everything the run actually read, so the final answer can be checked
-      // against it instead of against the model's confidence.
-      const ledger = new EvidenceLedger()
-      let unchangedRuns = 0
-      let blackFrames = 0
-      let previousSignature = ''
-      let previousStep:
-        | {
-            action: string
-            app?: string
-            packageName?: string
-            screenTree?: DeviceScreenTree
-            turnId?: string
-          }
-        | undefined
+  async function run(input: AgentRunnerInput): Promise<AgentRunResult> {
+    const session = input.session ?? createAgentSession(input.task)
+    const existing = input.runId && session.runs?.find((run) => run.runId === input.runId)
+    if (existing && (existing.runId !== session.currentRunId || existing.taskId !== session.taskId || existing.endedAt)) {
+      return { status: 'stopped', steps: [] }
+    }
+    const runId = existing ? existing.runId : beginThreadRun(session, input).runId
+    if (session.status !== 'running') recordThreadStatus(session, 'running')
+    try {
+      const result = await runSteps(input, session, runId)
+      if (session.currentRunId === runId) {
+        const status = result.status === 'loop_guard' ? 'stopped'
+          : result.status === 'max_steps' ? 'awaiting_review' : result.status
+        recordThreadStatus(session, status, result.reason ?? result.finalResponse, {
+          reviewKind: result.reviewKind,
+          failureClass: result.status === 'loop_guard' ? 'loop_guard' : result.failureClass ?? result.steps.at(-1)?.failureClass,
+        })
+      }
+      return result
+    } catch (caught) {
+      if (session.currentRunId === runId) {
+        recordThreadStatus(session, 'error', undefined, { failureClass: classifyThrownFailure(caught) })
+      }
+      throw caught
+    }
+  }
 
-      for (let offset = 0; offset < input.maxSteps; offset += 1) {
-        const index = startIndex + offset
-        if (input.signal?.aborted) {
+  async function runSteps(input: AgentRunnerInput, session: AgentSession, runId: string): Promise<AgentRunResult> {
+    const steps: AgentStep[] = []
+    const startIndex = nextAgentStepIndex(session)
+    const active = () => session.currentRunId === runId && !input.signal?.aborted
+    const planCurrent = () => active() && session.pendingUserMessages.length === 0
+    const writeCheckpoint = threadWriteCheckpoint(session, runId, input.onBeforeDeviceWrite)
+    const discard = (step: AgentStep) => {
+      step.failureClass = 'action_stale'
+      step.preview = `Superseded by a new instruction · ${step.preview}`
+      const turn = session.turns.find((candidate) => candidate.id === step.turnId)
+      if (turn) turn.preview = step.preview
+      recordAgentStep(session, step, undefined, undefined, { status: 'awaiting_review' })
+      steps.push(retainStepForRunResult(step))
+    }
+    let recoverableExecutionFailures = 0
+    let consecutiveModelErrors = 0
+    // One stabilizer per run: refs must survive re-dumps, but must not leak
+    // into the next run and resolve against a screen that is long gone.
+    const elementRefs = new ElementRefStabilizer()
+    // Everything the run actually read, so the final answer can be checked
+    // against it instead of against the model's confidence.
+    const ledger = new EvidenceLedger()
+    ledger.restore(session.taskEvidence)
+    const latest = taskTurns(session).findLast((turn) => turn.progress?.length)
+    let progressById = new Map((latest?.progress ?? []).slice(-64).map((item) => [item.id, item]))
+    const loopGuard = new LoopGuard()
+    let loopWarning: string | undefined
+    let unchangedRuns = 0
+    let blackFrames = 0
+    let previousSignature = ''
+    let previousStep:
+      | {
+          action: string
+          app?: string
+          packageName?: string
+          screenTree?: DeviceScreenTree
+          turnId?: string
+        }
+      | undefined
+
+    for (let offset = 0; offset < input.maxSteps; offset += 1) {
+      const index = startIndex + offset
+      if (!active()) {
+        return { status: 'stopped', steps }
+      }
+      if (input.shouldPause?.()) {
+        return { status: 'paused', steps }
+      }
+
+      let step: AgentStep
+      try {
+        step = await runAgentStep({
+          device,
+          client,
+          modelConfig: input.modelConfig,
+          actionProtocol: input.actionProtocol,
+          task: input.task,
+          session,
+          appCards: input.appCards,
+          customTools: input.customTools,
+          memoryEnabled: input.memoryEnabled,
+          memoryItems: input.memoryItems,
+          actionTools: toolRegistry.getSignatures(),
+          index,
+          runId,
+          onSnapshot: input.onSnapshot,
+          secrets: input.secrets,
+          signal: input.signal,
+          unrestrictedMode: input.unrestrictedMode,
+          elementRefs,
+          loopWarning,
+          progress: [...progressById.values()],
+          onMessagesApplied: input.onMessagesApplied,
+          observation: { unchangedRuns, blackFrames },
+          previousStep,
+          ...(input.skillPrompt ? { skillPrompt: input.skillPrompt } : {}),
+        })
+      } catch (caught) {
+        if (input.signal?.aborted || isAbortError(caught)) {
           return { status: 'stopped', steps }
         }
-        if (input.shouldPause?.()) {
-          return { status: 'paused', steps }
-        }
-
-        let step: AgentStep
-        try {
-          step = await runAgentStep({
-            device,
-            client,
-            modelConfig: input.modelConfig,
-            actionProtocol: input.actionProtocol,
-            task: input.task,
-            session,
-            appCards: input.appCards,
-            customTools: input.customTools,
-            memoryEnabled: input.memoryEnabled,
-            memoryItems: input.memoryItems,
-            actionTools: toolRegistry.getSignatures(),
-            index,
-            runId,
-            onSnapshot: input.onSnapshot,
-            secrets: input.secrets,
-            signal: input.signal,
-            unrestrictedMode: input.unrestrictedMode,
-            elementRefs,
-            observation: { unchangedRuns, blackFrames },
-            previousStep,
-            ...(input.skillPrompt ? { skillPrompt: input.skillPrompt } : {}),
-          })
-        } catch (caught) {
-          if (input.signal?.aborted || isAbortError(caught)) {
-            return { status: 'stopped', steps }
+        if (isInvalidModelActionError(caught)) {
+          const step = caught.step
+          // InvalidModelActionError is module-private, so the throw site has to
+          // name the class it alone can see.
+          step.failureClass = classifyThrownFailure(caught, { force: 'model_output' })
+          try {
+            await withAbort(Promise.resolve(input.onStep?.(step)), input.signal)
+          } catch (stepCaught) {
+            if (input.signal?.aborted || isAbortError(stepCaught)) {
+              return { status: 'stopped', steps }
+            }
+            throw stepCaught
           }
-          if (isInvalidModelActionError(caught)) {
-            const step = caught.step
-            // InvalidModelActionError is module-private, so the throw site has to
-            // name the class it alone can see.
-            step.failureClass = classifyThrownFailure(caught, { force: 'model_output' })
-            try {
-              await withAbort(Promise.resolve(input.onStep?.(step)), input.signal)
-            } catch (stepCaught) {
-              if (input.signal?.aborted || isAbortError(stepCaught)) {
-                return { status: 'stopped', steps }
-              }
-              throw stepCaught
-            }
-            recordAgentStep(session, step, caught.message, false, {
-              memoryEnabled: input.memoryEnabled,
-              onMemoryItem: input.onMemoryItem,
-            })
-            steps.push(retainStepForRunResult(step))
-            consecutiveModelErrors += 1
-            if (consecutiveModelErrors > MAX_AUTO_RECOVERABLE_EXECUTION_FAILURES) {
-              return {
-                status: 'awaiting_review',
-                steps,
-                reason: caught.message,
-                reviewKind: 'other',
-              }
-            }
-            if (input.shouldPause?.()) {
-              return { status: 'paused', steps }
-            }
-            continue
-          }
-          throw caught
-        }
-        if (input.signal?.aborted) {
-          return { status: 'stopped', steps }
-        }
-        const signature = treeSignature(step.screenTree)
-        unchangedRuns = signature !== '' && signature === previousSignature ? unchangedRuns + 1 : 0
-        previousSignature = signature
-        const blank = await looksBlankScreenshot(
-          step.screenshot.modelDataUrl ?? step.screenshot.dataUrl,
-        )
-        blackFrames = blank === true ? blackFrames + 1 : 0
-        if (step.actionEffect && previousStep?.turnId) {
-          recordThreadTurnEffect(session, previousStep.turnId, step.actionEffect)
-        }
-        previousStep = {
-          action: step.action.action,
-          app: step.currentApp,
-          ...(step.deviceState.packageName ? { packageName: step.deviceState.packageName } : {}),
-          ...(step.screenTree ? { screenTree: step.screenTree } : {}),
-          ...(step.turnId ? { turnId: step.turnId } : {}),
-        }
-        const stepTexts = screenTexts(step.screenTree)
-        if (stepTexts.length > 0) {
-          ledger.add({
-            kind: 'screen',
-            text: stepTexts.join('\n'),
-            app: step.currentApp,
-            step: step.index,
-          })
-        }
-        if (step.limitNotice && step.action.action !== 'done') {
-          // The account hit a quota: every further step would repeat the same
-          // refusal, so stop and let the user decide.
-          recordAgentStep(session, step, undefined, undefined, {
+          recordAgentStep(session, step, caught.message, false, {
             memoryEnabled: input.memoryEnabled,
             onMemoryItem: input.onMemoryItem,
           })
           steps.push(retainStepForRunResult(step))
-          return {
-            status: 'awaiting_review',
-            steps,
-            reason: step.limitNotice,
-            reviewKind: 'limit',
-          }
-        }
-        try {
-          await withAbort(Promise.resolve(input.onStep?.(step)), input.signal)
-        } catch (caught) {
-          if (input.signal?.aborted || isAbortError(caught)) {
-            return { status: 'stopped', steps }
-          }
-          throw caught
-        }
-        steps.push(retainStepForRunResult(step))
-
-        if (step.action.action === 'done') {
-          recordAgentStep(session, step, undefined, undefined, {
-            memoryEnabled: input.memoryEnabled,
-            onMemoryItem: input.onMemoryItem,
-          })
-          if (session.pendingUserMessages.length > 0) {
-            if (input.shouldPause?.()) {
-              return { status: 'paused', steps }
-            }
-            continue
-          }
-          try {
-            const finalResponse = await recordAgentFinalResponse({
-              client,
-              modelConfig: input.modelConfig,
-              session,
-              signal: input.signal,
-              task: input.task,
-            })
-            await withAbort(Promise.resolve(input.onFinalResponse?.(finalResponse)), input.signal)
-            return {
-              status: 'done',
-              steps,
-              finalResponse,
-              grounding: checkGrounding(finalResponse, answerEvidence(ledger, finalResponse)),
-            }
-          } catch (caught) {
-            if (input.signal?.aborted || isAbortError(caught)) {
-              return { status: 'stopped', steps }
-            }
-            throw caught
-          }
-        }
-
-        if (step.action.action === 'take_over' && !input.unrestrictedMode) {
-          recordAgentStep(session, step, undefined, undefined, {
-            memoryEnabled: input.memoryEnabled,
-            onMemoryItem: input.onMemoryItem,
-          })
-          // What the screen says beats what the model wrote: a password field
-          // makes this a login card even when the message does not say so.
-          const takeoverKind = step.action.kind ?? step.screenCheck?.takeoverKind
-          return {
-            status: 'awaiting_takeover',
-            steps,
-            reason: step.action.message,
-            ...(takeoverKind ? { takeoverKind } : {}),
-          }
-        }
-
-        const loopSignal = detectLoopGuard(session, step)
-        if (loopSignal) {
-          recordAgentStep(session, step, loopSignal, undefined, {
-            memoryEnabled: input.memoryEnabled,
-            onMemoryItem: input.onMemoryItem,
-          })
-          return { status: 'loop_guard', steps, reason: loopSignal }
-        }
-
-        if (!input.autoExecute) {
-          return { status: 'awaiting_review', steps, reviewKind: 'confirm' }
-        }
-
-        if (input.signal?.aborted) {
-          return { status: 'stopped', steps }
-        }
-
-        let result: ActionToolResult
-        const deviceCommands: string[][] = []
-        const executionStartedAt = now()
-        try {
-          result = await toolRegistry.execute(step.executionAction, {
-            device,
-            confirmSensitiveAction: input.confirmSensitiveAction,
-            unrestrictedMode: input.unrestrictedMode,
-            safetyContext: {
-              task: input.task,
-              currentApp: step.currentApp,
-              deviceState: step.deviceState,
-              modelOutput: step.modelOutput,
-              strictness: input.safetyStrictness,
-            },
-            customTools: input.customTools,
-            secrets: input.secrets,
-            screenshotRecallThread: session,
-            elementRefs,
-            onDeviceCommand: (argv) => deviceCommands.push([...argv]),
-            signal: input.signal,
-          })
-        } catch (caught) {
-          if (input.signal?.aborted || isAbortError(caught)) {
-            return { status: 'stopped', steps }
-          }
-          throw caught
-        }
-        if (deviceCommands.length > 0) {
-          step.deviceCommands = deviceCommands
-        }
-        step.toolName = result.toolName
-        if (result.failureKind) {
-          step.failureClass = result.failureKind
-        }
-        if (result.safetyDecision) {
-          step.safetyDecision = result.safetyDecision
-        }
-        if (result.takeoverKind) {
-          step.takeoverKind = result.takeoverKind
-        }
-        if (result.reviewKind) {
-          step.reviewKind = result.reviewKind
-        }
-        ledger.add({ kind: 'tool_result', text: result.summary, step: step.index })
-        recordAgentStepExecutionDuration(step, elapsed(executionStartedAt))
-        // The device action has already been applied, so the step must be
-        // recorded BEFORE honouring an abort. Otherwise the side effect stays
-        // invisible to the session and a later run could repeat it.
-        recordAgentStep(session, step, result.summary, result.success, {
-          memoryEnabled: input.memoryEnabled,
-          onMemoryItem: input.onMemoryItem,
-        })
-        steps[steps.length - 1] = retainStepForRunResult(step)
-        if (input.signal?.aborted) {
-          return { status: 'stopped', steps }
-        }
-        if (input.signal?.aborted) {
-          return { status: 'stopped', steps }
-        }
-        try {
-          await withAbort(Promise.resolve(input.onExecuted?.(step, result.summary)), input.signal)
-        } catch (caught) {
-          if (input.signal?.aborted || isAbortError(caught)) {
-            return { status: 'stopped', steps }
-          }
-          throw caught
-        }
-        if (!result.success) {
-          if (result.safetyDecision === 'take_over') {
-            return { status: 'awaiting_takeover', steps, reason: result.summary }
-          }
-          // A blocked action is not a failure the agent may retry: the policy
-          // said this must not run at all. Stop the turn with its own review
-          // kind so the UI can show a blocked card instead of a "continue" one.
-          if (result.safetyDecision === 'block') {
+          consecutiveModelErrors += 1
+          if (consecutiveModelErrors > MAX_AUTO_RECOVERABLE_EXECUTION_FAILURES) {
             return {
               status: 'awaiting_review',
               steps,
-              reason: result.summary,
-              reviewKind: 'blocked',
-            }
-          }
-          if (!isAutoRecoverableExecutionFailure(result)) {
-            return {
-              status: 'awaiting_review',
-              steps,
-              reason: result.summary,
-              reviewKind: result.reviewKind ?? 'other',
-            }
-          }
-
-          recoverableExecutionFailures += 1
-          if (recoverableExecutionFailures > MAX_AUTO_RECOVERABLE_EXECUTION_FAILURES) {
-            return {
-              status: 'awaiting_review',
-              steps,
-              reason: result.summary,
-              reviewKind: result.reviewKind ?? 'other',
+              reason: caught.message,
+              reviewKind: 'other',
             }
           }
           if (input.shouldPause?.()) {
@@ -1171,25 +1051,277 @@ export function createAgentRunner({
           }
           continue
         }
-        recoverableExecutionFailures = 0
-        consecutiveModelErrors = 0
-        if (input.shouldPause?.()) {
-          return { status: 'paused', steps }
+        throw caught
+      }
+      if (!active()) return { status: 'stopped', steps }
+      const signature = treeSignature(step.screenTree)
+      unchangedRuns = signature !== '' && signature === previousSignature ? unchangedRuns + 1 : 0
+      previousSignature = signature
+      try {
+        const blank = await withAbort(
+          looksBlankScreenshot(step.screenshot.modelDataUrl ?? step.screenshot.dataUrl),
+          input.signal,
+        )
+        blackFrames = blank === true ? blackFrames + 1 : 0
+      } catch (caught) {
+        if (input.signal?.aborted || isAbortError(caught)) {
+          return { status: 'stopped', steps }
+        }
+        throw caught
+      }
+      if (step.actionEffect && previousStep?.turnId) {
+        recordThreadTurnEffect(session, previousStep.turnId, step.actionEffect)
+      }
+      previousStep = undefined
+      if (!active()) return { status: 'stopped', steps }
+      ledger.observe(step)
+      session.taskEvidence = ledger.snapshot()
+      if (!planCurrent()) {
+        discard(step)
+        continue
+      }
+      const proposedProgress = new Map(progressById)
+      step.progress = updateTaskProgress(proposedProgress, step.action.progress, ledger)
+      if (step.limitNotice && step.action.action !== 'done') {
+        // The account hit a quota: every further step would repeat the same
+        // refusal, so stop and let the user decide.
+        step.reviewKind = 'limit'
+        recordAgentStep(session, step, undefined, undefined, { status: 'awaiting_review', progress: step.progress })
+        steps.push(retainStepForRunResult(step))
+        return {
+          status: 'awaiting_review',
+          steps,
+          reason: step.limitNotice,
+          reviewKind: 'limit',
+        }
+      }
+      try {
+        await withAbort(Promise.resolve(input.onStep?.(step)), input.signal)
+      } catch (caught) {
+        if (input.signal?.aborted || isAbortError(caught)) {
+          return { status: 'stopped', steps }
+        }
+        throw caught
+      }
+      if (!active()) return { status: 'stopped', steps }
+      if (!planCurrent()) {
+        discard(step)
+        continue
+      }
+      const loopCheck = loopGuard.check(step)
+      loopWarning = loopCheck.warning
+      if (step.action.action === 'done') {
+        try {
+          const result = await finalizePendingDoneStep({
+            client, modelConfig: input.modelConfig, session, step, steps, ledger,
+            signal: input.signal, task: input.task, runId, stalled: loopCheck.stalled,
+          })
+          if (result.status === 'paused' && active()) {
+            discard(step)
+            continue
+          }
+          if (result.finalResponse) {
+            await withAbort(Promise.resolve(input.onFinalResponse?.(result.finalResponse)), input.signal)
+          }
+          return result
+        } catch (caught) {
+          if (input.signal?.aborted || isAbortError(caught)) return { status: 'stopped', steps }
+          throw caught
+        }
+      }
+      steps.push(retainStepForRunResult(step))
+
+      if (step.action.action === 'interact') {
+        step.reviewKind = 'answer'
+        steps[steps.length - 1].reviewKind = 'answer'
+        recordAgentStep(session, step, undefined, undefined, {
+          status: 'awaiting_review',
+          progress: step.progress,
+        })
+        return { status: 'awaiting_review', steps, reviewKind: 'answer', reason: step.action.message }
+      }
+
+      if (step.action.action === 'take_over' && !input.unrestrictedMode) {
+        recordAgentStep(session, step, undefined, undefined, {
+          progress: step.progress,
+          memoryEnabled: input.memoryEnabled,
+          onMemoryItem: input.onMemoryItem,
+        })
+        const takeoverKind = step.takeoverKind
+        return {
+          status: 'awaiting_takeover',
+          steps,
+          reason: step.action.message,
+          ...(takeoverKind ? { takeoverKind } : {}),
         }
       }
 
-      return { status: 'max_steps', steps, reviewKind: 'max_steps' }
-    },
-  }
-}
+      if (loopCheck.stop) {
+        recordAgentStep(session, step, loopCheck.stop, undefined, { status: 'awaiting_review', progress: step.progress })
+        return { status: 'loop_guard', steps, reason: loopCheck.stop }
+      }
 
-/**
- * The evidence the checker is allowed to look at: the entries that share a value
- * with the answer, plus the most recent reads. Selection only decides what to
- * look at — it never makes an unread claim grounded.
- */
-function answerEvidence(ledger: EvidenceLedger, answer: string) {
-  return ledger.selectForAnswer(answer).map((entry) => entry.text)
+      if (!input.autoExecute) {
+        return { status: 'awaiting_review', steps, reviewKind: 'confirm' }
+      }
+
+      if (input.signal?.aborted) {
+        return { status: 'stopped', steps }
+      }
+
+      let result: ActionToolResult
+      const deviceCommands: string[][] = []
+      const executionStartedAt = now()
+      try {
+        result = await toolRegistry.execute(step.executionAction, {
+          device,
+          confirmSensitiveAction: input.confirmSensitiveAction,
+          onIrreversibleBlocked: input.onIrreversibleBlocked,
+          unrestrictedMode: input.unrestrictedMode,
+          safetyContext: {
+            task: input.task,
+            currentApp: step.currentApp,
+            deviceState: step.deviceState,
+            modelOutput: step.modelOutput,
+            strictness: input.safetyStrictness,
+          },
+          customTools: input.customTools,
+          secrets: input.secrets,
+          screenshotRecallThread: session,
+          elementRefs: step.screenTree ? elementRefs : undefined,
+          screenTree: step.screenTree,
+          screenRefs: step.screenRefs,
+          deviceScreen: step.screenshot.screen,
+          isPlanCurrent: planCurrent,
+          writeCheckpoint,
+          onDeviceCommand: (argv) => deviceCommands.push([...argv]),
+          signal: input.signal,
+        })
+      } catch (caught) {
+        if (input.signal?.aborted || isAbortError(caught)) {
+          return { status: 'stopped', steps }
+        }
+        throw caught
+      }
+      if (result.failureKind === 'action_stale' && !result.completedActions && !planCurrent() && active()) {
+        steps.pop()
+        discard(step)
+        continue
+      }
+      progressById = proposedProgress
+      if (result.success || result.completedActions) {
+        previousStep = {
+          action: step.action.action,
+          app: step.currentApp,
+          packageName: step.deviceState.packageName,
+          screenTree: step.screenTree,
+          turnId: step.turnId,
+        }
+      }
+      if (deviceCommands.length > 0) {
+        step.deviceCommands = deviceCommands
+      }
+      step.toolName = result.toolName
+      if (result.failureKind) {
+        step.failureClass = result.failureKind
+      }
+      if (result.safetyDecision) {
+        step.safetyDecision = result.safetyDecision
+      }
+      if (result.takeoverKind) {
+        step.takeoverKind = result.takeoverKind
+      }
+      if (result.reviewKind) {
+        step.reviewKind = result.reviewKind
+      }
+      const unknownWrite = isDeviceWriteOutcomeUnknown(result)
+      if (unknownWrite) {
+        step.reviewKind = 'other'
+      }
+      recordAgentStepExecutionDuration(step, elapsed(executionStartedAt))
+      // The device action has already been applied, so the step must be
+      // recorded BEFORE honouring an abort. Otherwise the side effect stays
+      // invisible to the session and a later run could repeat it.
+      recordAgentStep(session, step, result.summary, result.success, {
+        memoryEnabled: input.memoryEnabled,
+        onMemoryItem: input.onMemoryItem,
+        progress: step.progress,
+      })
+      steps[steps.length - 1] = retainStepForRunResult(step)
+      const writeReview: AgentRunResult | undefined = unknownWrite ? {
+        status: 'awaiting_review', steps, reason: result.summary,
+        reviewKind: 'other', failureClass: 'device_write_unknown',
+      } : undefined
+      try {
+        throwIfAborted(input.signal)
+        await withAbort(
+          Promise.resolve(input.onExecuted?.(step, result.summary, result.success)),
+          input.signal,
+        )
+      } catch (caught) {
+        if (writeReview) return writeReview
+        if (input.signal?.aborted || isAbortError(caught)) {
+          return { status: 'stopped', steps }
+        }
+        throw caught
+      }
+      if (writeReview) return writeReview
+      if (!result.success) {
+        if (result.failureKind === 'checkpoint_failed') {
+          return { status: 'paused', steps, reason: result.summary, failureClass: result.failureKind }
+        }
+        if (result.safetyDecision === 'take_over') {
+          return {
+            status: 'awaiting_takeover',
+            steps,
+            reason: result.summary,
+            ...(result.takeoverKind ? { takeoverKind: result.takeoverKind } : {}),
+          }
+        }
+        // A blocked action is not a failure the agent may retry: the policy
+        // said this must not run at all. Stop the turn with its own review
+        // kind so the UI can show a blocked card instead of a "continue" one.
+        if (result.safetyDecision === 'block') {
+          return {
+            status: 'awaiting_review',
+            steps,
+            reason: result.summary,
+            reviewKind: 'blocked',
+          }
+        }
+        if (result.completedActions || !isAutoRecoverableExecutionFailure(result)) {
+          return {
+            status: 'awaiting_review',
+            steps,
+            reason: result.summary,
+            reviewKind: result.reviewKind ?? 'other',
+          }
+        }
+
+        recoverableExecutionFailures += 1
+        if (recoverableExecutionFailures > MAX_AUTO_RECOVERABLE_EXECUTION_FAILURES) {
+          return {
+            status: 'awaiting_review',
+            steps,
+            reason: result.summary,
+            reviewKind: result.reviewKind ?? 'other',
+          }
+        }
+        if (input.shouldPause?.()) {
+          return { status: 'paused', steps }
+        }
+        continue
+      }
+      recoverableExecutionFailures = 0
+      consecutiveModelErrors = 0
+      if (input.shouldPause?.()) {
+        return { status: 'paused', steps }
+      }
+    }
+
+    return { status: 'max_steps', steps, reviewKind: 'max_steps' }
+  }
+  return { run }
 }
 
 function retainStepForRunResult(step: AgentStep): AgentStep {
@@ -1197,6 +1329,8 @@ function retainStepForRunResult(step: AgentStep): AgentStep {
     ...step,
     promptContext: undefined,
     screenTree: undefined,
+    screenRefs: undefined,
+    elementRefs: undefined,
     modelOutput: truncateRetainedText(step.modelOutput, RUN_RESULT_MODEL_OUTPUT_MAX_LENGTH),
     screenshot: stripScreenshotImageData(step.screenshot),
   }
@@ -1269,41 +1403,6 @@ function latestUserMessage(conversation: readonly AgentConversationMessage[]) {
   return undefined
 }
 
-function detectLoopGuard(session: AgentSession, step: AgentStep) {
-  const repeatedPreviewCount = countConsecutive(
-    session.history,
-    (item) => item.actionPreview === step.preview,
-  )
-  if (repeatedPreviewCount >= 3) {
-    return `Stopped before repeating "${step.preview}" a fourth time.`
-  }
-
-  if (step.action.action === 'wait') {
-    const waitCount = countConsecutive(session.history, (item) =>
-      item.actionPreview.startsWith('wait '),
-    )
-    if (waitCount >= 3) {
-      return 'Stopped before executing a fourth consecutive wait action.'
-    }
-  }
-
-  return null
-}
-
-function countConsecutive(
-  history: readonly AgentHistoryItem[],
-  predicate: (item: AgentHistoryItem) => boolean,
-) {
-  let count = 0
-  for (let index = history.length - 1; index >= 0; index -= 1) {
-    if (!predicate(history[index])) {
-      break
-    }
-    count += 1
-  }
-  return count
-}
-
 async function getDeviceStateOrUnknown(
   device: DeviceBackend,
   signal?: AbortSignal,
@@ -1343,8 +1442,4 @@ async function getScreenTreeOrUndefined(device: DeviceBackend, signal?: AbortSig
     throwIfAborted(signal)
     return undefined
   }
-}
-
-function createRunId() {
-  return `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
 }

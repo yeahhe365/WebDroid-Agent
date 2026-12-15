@@ -138,7 +138,7 @@ describe('device loop replay', () => {
     })
   }
 
-  it('re-executes a timed-out device command until the third timeout stops the run', async () => {
+  it('pauses after the first timed-out write even if the model would repeat it', async () => {
     const script = findFixture('device-timeout-then-review')
     const device = new FakeDeviceBackend(script)
     const runner = createAgentRunner({ device, client: createScriptedClient(script) })
@@ -150,23 +150,10 @@ describe('device loop replay', () => {
       maxSteps: 6,
     })
 
-    // The loop stops on `recoverableExecutionFailures > 2`, so the budget is
-    // exactly three executions, one per scripted timeout. A fourth execution
-    // would resolve 'ok' past the end of the script and prove nothing, so the
-    // call count — not just the final status — is the assertion that matters.
-    expect(device.executeCalls).toBe(3)
-    expect(result.steps).toHaveLength(3)
-    expect(result.steps.map((step) => step.failureClass)).toEqual([
-      'device_timeout',
-      'device_timeout',
-      'device_timeout',
-    ])
-    // All three attempts re-issued the same device command: the scripted client
-    // clamps past the end of the script and hands the retry the same action.
-    const replayedCommands = device.executedActions.map((action) => JSON.stringify(action))
-    expect(replayedCommands).toHaveLength(3)
-    expect(new Set(replayedCommands).size).toBe(1)
-    // The run stopped on a device timeout, not on max_steps or the loop guard.
+    expect(result.status).toBe('awaiting_review')
+    expect(device.executeCalls).toBe(1)
+    expect(device.executedActions).toHaveLength(1)
+    expect(result.steps.map((step) => step.failureClass)).toEqual(['device_timeout'])
     expect(result.reason).toContain('timed out')
   })
 

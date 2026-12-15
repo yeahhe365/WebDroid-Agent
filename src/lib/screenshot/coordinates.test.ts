@@ -76,6 +76,34 @@ describe('mapActionCoordinates', () => {
   const modelScreen = { width: 500, height: 1000 }
   const deviceScreen = { width: 1000, height: 2000 }
 
+  it('keeps all pixel positions unchanged on a native screenshot', () => {
+    for (let y = 0; y < deviceScreen.height; y++) {
+      const tap = { action: 'tap' as const, x: y % deviceScreen.width, y }
+      expect(mapActionCoordinates(tap, deviceScreen, deviceScreen)).toEqual(tap)
+    }
+  })
+
+  it('maps the entire screenshot to the device and back, including the last row', () => {
+    const swipe = { action: 'swipe' as const, fromX: 0, fromY: 0, toX: 499, toY: 999, durationMs: 200 }
+    const native = mapActionCoordinates(swipe, modelScreen, deviceScreen)
+    expect(native).toEqual({ ...swipe, toX: 999, toY: 1999 })
+    expect(mapActionCoordinates(native, deviceScreen, modelScreen)).toEqual(swipe)
+  })
+
+  it('preserves increasing positions through a non-integer resize and return to the preview', () => {
+    const preview = { width: 716, height: 1536 }
+    const native = { width: 1080, height: 2316 }
+    let previous = -1
+    for (let y = 0; y < preview.height; y++) {
+      const tap = { action: 'tap' as const, x: y % preview.width, y }
+      const point = mapActionCoordinates(tap, preview, native)
+      if (point.action !== 'tap') throw new Error('Expected tap')
+      expect(point.y).toBeGreaterThan(previous)
+      previous = point.y
+      expect(mapActionCoordinates(point, native, preview)).toEqual(tap)
+    }
+  })
+
   it('maps tap coordinates from model screenshot pixels to device pixels', () => {
     expect(
       mapActionCoordinates(
@@ -112,8 +140,8 @@ describe('mapActionCoordinates', () => {
       action: 'swipe',
       fromX: 100,
       fromY: 200,
-      toX: 899,
-      toY: 1799,
+      toX: 900,
+      toY: 1800,
       durationMs: 600,
       reason: 'scroll',
     })
@@ -128,7 +156,7 @@ describe('mapActionCoordinates', () => {
 
     expect(
       mapActionCoordinates({ action: 'double_tap', x: 400, y: 750 }, modelScreen, deviceScreen),
-    ).toEqual({ action: 'double_tap', x: 799, y: 1499 })
+    ).toEqual({ action: 'double_tap', x: 800, y: 1500 })
   })
 
   it('clamps mapped touch coordinates to the target screen edge', () => {

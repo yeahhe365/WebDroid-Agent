@@ -2,18 +2,19 @@ import type { DeviceState } from '../adapters/deviceTypes'
 import type {
   AgentScreenshotReference,
   AgentThread,
-  AgentThreadEvent,
   AgentThreadStatus,
   AgentTurn,
   AgentTurnTiming,
   ReviewKind,
 } from './agentThread'
 import type { ActionCoordinateMode, ActionProtocol } from './actionProtocol'
+import { DEFAULT_ACTION_PROTOCOL } from './actionProtocol'
 import type { ActionSafetyDecision } from './actionSafetyPolicy'
 import type { AgentAction, ExecutableAtomicAction, ScreenSize, TakeOverKind } from './actionTypes'
 import { actionPairRecordsSecretValue } from './actionSecrets'
 import { coordinateModeForActionProtocol } from './coordinateSystems'
 import type { FailureClass } from './failureTaxonomy'
+import { getThreadRun, runStatusEvents } from './taskRuns'
 
 export const TRAJECTORY_SCHEMA_VERSION = 1
 
@@ -78,6 +79,7 @@ export type TrajectoryArtifact = {
   run: {
     runId: string
     threadId: string
+    taskId?: string
     task: string
     /**
      * The thread's own status verbatim, including the non-terminal `'idle'` /
@@ -89,6 +91,7 @@ export type TrajectoryArtifact = {
     startedAt: number
     endedAt?: number
     partial: boolean
+    legacy?: boolean
     stepTurnIds: string[]
   }
   model: {
@@ -118,12 +121,8 @@ export type TrajectoryArtifact = {
    * for Gemini, API key) is user-supplied. It cannot be regex-scrubbed without
    * giving false confidence, so it is opt-in like `promptContext` instead.
    *
-   * There is deliberately no `finalResponse`: `AgentConversationMessage` is
-   * `{ id, role, content }` — no run id, no turn id, no timestamp — so no
-   * message can be attributed to a run window. The recorded terminal message of
-   * a successful run already arrives here as `reason` (`recordThreadStatus`
-   * stores `result.finalResponse` as the message), and any separate guess at
-   * "which message was the final response" would be exactly that: a guess.
+   * Assistant messages remain in chat history. Diagnostics may include the
+   * terminal status text when explicitly requested.
    */
   outcome: { failureClass?: FailureClass; reason?: string }
 }
@@ -147,12 +146,10 @@ export type BuildTrajectoryInput = {
    * meant to be committable.
    */
   includeDiagnostics?: boolean
-  model: { provider?: string; model: string; actionProtocol: ActionProtocol }
+  model?: { provider?: string; model: string; actionProtocol: ActionProtocol }
   coordinateMode?: ActionCoordinateMode
   now?: number
 }
-
-type ThreadStatusChangeEvent = Extract<AgentThreadEvent, { type: 'status_change' }>
 
 /**
  * Projects one recorded run into a versioned, sanitised artifact.
@@ -163,21 +160,16 @@ type ThreadStatusChangeEvent = Extract<AgentThreadEvent, { type: 'status_change'
  * artifact — even if a source record grows a new sensitive field later.
  */
 export function buildTrajectoryArtifact(input: BuildTrajectoryInput): TrajectoryArtifact {
-  // A thread with no run id has no run to slice out: it must not fall back to
-  // "all turns" and it must not throw.
-  const turns =
-    input.runId === ''
-      ? []
-      : input.thread.turns.filter((turn) => turn.runId === input.runId)
+  const run = getThreadRun(input.thread, input.runId)
+  const turns = run?.turns ?? []
   const firstTurn = turns[0]
-  const endedAt = turns.at(-1)?.completedAt
-  const outcome = deriveRunOutcome(turns, input.thread, input.includeDiagnostics === true)
-  // The screenshot reference for the run's first step describes the device the
-  // run started on; `startThreadTurn` strips the screenshot from the turn, so
-  // geometry can only come from `thread.screenshotReferences`.
-  const deviceReference = firstTurn
-    ? findScreenshotReference(input.thread, firstTurn.index)
-    : undefined
+  const screenshots = new Map(run?.screenshotReferences.map((ref) => [ref.step, ref]))
+  const deviceReference = firstTurn && screenshots.get(firstTurn.index)
+  const outcome = deriveRunOutcome(turns, input.thread, input.includeDiagnostics === true, input.runId)
+  // The caller can supply missing legacy settings. A later thread configuration
+  // cannot describe a run whose model wasn't recorded.
+  const model = run?.model ?? input.model ?? { model: 'unknown', actionProtocol: DEFAULT_ACTION_PROTOCOL }
+  const status = run?.status ?? 'idle'
 
   return {
     schemaVersion: TRAJECTORY_SCHEMA_VERSION,
@@ -187,21 +179,20 @@ export function buildTrajectoryArtifact(input: BuildTrajectoryInput): Trajectory
     run: presentFields({
       runId: input.runId,
       threadId: input.thread.id,
-      task: input.thread.task,
-      status: projectRunStatus(input.thread.status),
-      startedAt: firstTurn?.createdAt ?? input.thread.createdAt,
-      endedAt,
-      partial:
-        input.runId === '' || input.thread.status === 'running' || endedAt === undefined,
+      taskId: run?.taskId,
+      task: run?.task ?? '',
+      status: projectRunStatus(status),
+      startedAt: run?.startedAt ?? input.thread.createdAt,
+      endedAt: run?.endedAt,
+      legacy: run?.legacy ?? true,
+      partial: !run || status === 'running' || !run.status || run.endedAt === undefined,
       stepTurnIds: turns.map((turn) => turn.id),
     }),
     model: presentFields({
-      provider: input.model.provider,
-      model: input.model.model,
-      actionProtocol: input.model.actionProtocol,
-      coordinateMode:
-        input.coordinateMode ??
-        coordinateModeForActionProtocol(input.model.actionProtocol),
+      provider: model.provider,
+      model: model.model,
+      actionProtocol: model.actionProtocol,
+      coordinateMode: (!run?.model && input.coordinateMode) || coordinateModeForActionProtocol(model.actionProtocol),
     }),
     device: presentFields({
       name: TRAJECTORY_DEVICE_NAME,
@@ -209,7 +200,7 @@ export function buildTrajectoryArtifact(input: BuildTrajectoryInput): Trajectory
       modelScreen: projectScreen(deviceReference?.screenshot?.modelScreen),
       orientation: firstTurn?.deviceSnapshot.deviceState.orientation,
     }),
-    steps: turns.map((turn) => projectStep(turn, input.thread, input.includeContext === true)),
+    steps: turns.map((turn) => projectStep(turn, screenshots.get(turn.index), input.includeContext === true)),
     outcome,
   }
 }
@@ -233,7 +224,7 @@ export function isTrajectoryArtifact(value: unknown): value is TrajectoryArtifac
 
 function projectStep(
   turn: AgentTurn,
-  thread: AgentThread,
+  reference: AgentScreenshotReference | undefined,
   includeContext: boolean,
 ): TrajectoryStep {
   const step: TrajectoryStep = {
@@ -278,7 +269,7 @@ function projectStep(
   if (deviceCommands !== undefined) {
     step.deviceCommands = deviceCommands
   }
-  const screenshot = projectScreenshotReference(findScreenshotReference(thread, turn.index))
+  const screenshot = projectScreenshotReference(reference)
   if (screenshot !== undefined) {
     step.screenshot = screenshot
   }
@@ -530,50 +521,6 @@ function projectExecutableAction(action: ExecutableAtomicAction): ExecutableAtom
 }
 
 /**
- * The slice of thread history that belongs to one run: it starts at the run's
- * first turn and ends at the first turn that follows the run's last turn, when
- * the thread has one. Without that upper bound, exporting an *earlier* run of a
- * thread that holds several runs would attribute a later run's run-level
- * `loop_guard` / `aborted` event to it.
- *
- * The window deliberately does not end at `run.endedAt`: an aborted run has no
- * completed last turn, and its abort event is recorded *after* the run's final
- * turn — bounding by `endedAt` would hide the very event this fallback exists
- * to read. When the run is the thread's last one there is no following turn, so
- * the window is left open above.
- */
-type RunWindow = {
-  startedAt: number
-  endsAt?: number
-}
-
-function resolveRunWindow(
-  turns: readonly AgentTurn[],
-  thread: AgentThread,
-): RunWindow | undefined {
-  const firstTurn = turns[0]
-  const lastTurn = turns.at(-1)
-  if (firstTurn === undefined || lastTurn === undefined) {
-    return undefined
-  }
-
-  const lastTurnPosition = thread.turns.indexOf(lastTurn)
-  const nextTurn =
-    lastTurnPosition < 0 ? undefined : thread.turns[lastTurnPosition + 1]
-  return { startedAt: firstTurn.createdAt, endsAt: nextTurn?.createdAt }
-}
-
-function isInsideRunWindow(
-  event: AgentThreadEvent,
-  window: RunWindow | undefined,
-): boolean {
-  if (window === undefined || event.createdAt < window.startedAt) {
-    return false
-  }
-  return window.endsAt === undefined || event.createdAt <= window.endsAt
-}
-
-/**
  * Resolves the run's outcome from within its own window only.
  *
  * `loop_guard` and `aborted` are run-level outcomes, not step failures: the step
@@ -587,19 +534,18 @@ function deriveRunOutcome(
   turns: readonly AgentTurn[],
   thread: AgentThread,
   includeDiagnostics: boolean,
+  runId: string,
 ): TrajectoryArtifact['outcome'] {
-  const window = resolveRunWindow(turns, thread)
-  const statusEvents = thread.events.filter(
-    (event): event is ThreadStatusChangeEvent =>
-      event.type === 'status_change' && isInsideRunWindow(event, window),
-  )
+  const statusEvents = runStatusEvents(thread, runId, turns)
   const lastFailedTurn = turns.findLast((turn) => turn.failureClass !== undefined)
   const lastClassedEvent = statusEvents.findLast(
     (event) => event.failureClass !== undefined,
   )
 
   return presentFields({
-    failureClass: lastFailedTurn?.failureClass ?? lastClassedEvent?.failureClass,
+    // Preserve the transport error on the step and the uncertain outcome on the run.
+    failureClass: lastClassedEvent?.failureClass === 'device_write_unknown'
+      ? lastClassedEvent.failureClass : lastFailedTurn?.failureClass ?? lastClassedEvent?.failureClass,
     // The reason is the *last* status change of the run. A message-less status
     // change therefore yields no `reason` key rather than reaching further back
     // for an older message the run has already moved past. It is dropped
@@ -642,10 +588,6 @@ function projectScreen(screen: ScreenSize | undefined): ScreenSize | undefined {
     return undefined
   }
   return { width: screen.width, height: screen.height }
-}
-
-function findScreenshotReference(thread: AgentThread, step: number) {
-  return thread.screenshotReferences?.find((reference) => reference.step === step)
 }
 
 function appVersion(): string {

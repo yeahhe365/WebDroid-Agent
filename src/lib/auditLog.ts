@@ -16,9 +16,9 @@ export type AuditEntry = {
 
 export type AuditStorage = Pick<Storage, 'getItem' | 'setItem'>
 
-export function loadAuditLog(storage: AuditStorage = localStorage): AuditEntry[] {
+export function loadAuditLog(storage?: AuditStorage): AuditEntry[] {
   try {
-    const raw = storage.getItem(AUDIT_KEY)
+    const raw = (storage ?? globalThis.localStorage).getItem(AUDIT_KEY)
     if (!raw) {
       return []
     }
@@ -34,9 +34,10 @@ export function loadAuditLog(storage: AuditStorage = localStorage): AuditEntry[]
   }
 }
 
-export function saveAuditLog(entries: readonly AuditEntry[], storage: AuditStorage = localStorage) {
+export function saveAuditLog(entries: readonly AuditEntry[], storage?: AuditStorage) {
   try {
-    storage.setItem(AUDIT_KEY, JSON.stringify(entries.slice(-MAX_AUDIT_ENTRIES)))
+    const target = storage ?? globalThis.localStorage
+    target.setItem(AUDIT_KEY, JSON.stringify(entries.slice(-MAX_AUDIT_ENTRIES)))
   } catch {
     // Persisting the audit log is best-effort; never interrupt the app on failure.
   }
@@ -44,7 +45,7 @@ export function saveAuditLog(entries: readonly AuditEntry[], storage: AuditStora
 
 export function appendAuditEntry(
   entry: AuditEntry,
-  storage: AuditStorage = localStorage,
+  storage?: AuditStorage,
 ): AuditEntry[] {
   const next = [...loadAuditLog(storage), entry].slice(-MAX_AUDIT_ENTRIES)
   saveAuditLog(next, storage)
