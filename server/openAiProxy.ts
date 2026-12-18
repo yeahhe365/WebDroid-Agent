@@ -109,7 +109,11 @@ export function createOpenAiProxyHandler(
       })
       return
     }
-    const upstreamUrl = `${normalizeBaseUrl(validatedBody.baseUrl)}${upstreamPath}`
+    const upstreamUrl = buildUpstreamUrl(validatedBody.baseUrl, upstreamPath)
+    if (!upstreamUrl) {
+      sendJson(response, 400, { error: { message: 'Base URL is invalid.' } })
+      return
+    }
     const allowedHostError = resolveAllowedHostError(upstreamUrl, normalizedAllowedHosts)
     if (allowedHostError) {
       sendJson(response, 403, { error: { message: allowedHostError } })
@@ -133,6 +137,9 @@ export function createOpenAiProxyHandler(
           'Content-Type': 'application/json',
         },
         signal: abortController.signal,
+        // A redirect could point at a host outside the allowlist and would
+        // forward the bearer token there. Surface it as a failure instead.
+        redirect: 'manual',
         body: JSON.stringify(validatedBody.payload),
       })
     } catch (caught) {
@@ -143,6 +150,17 @@ export function createOpenAiProxyHandler(
       }
       const message = caught instanceof Error ? caught.message : String(caught)
       sendJson(response, 502, { error: { message: `Model API request failed: ${message}` } })
+      return
+    }
+
+    if (upstreamResponse.type === 'opaqueredirect' ||
+        (upstreamResponse.status >= 300 && upstreamResponse.status < 400)) {
+      request.off('aborted', abortUpstream)
+      response.off('close', abortUpstream)
+      await upstreamResponse.body?.cancel().catch(() => undefined)
+      sendJson(response, 502, {
+        error: { message: 'The model API responded with a redirect, which the proxy does not follow.' },
+      })
       return
     }
 
@@ -201,6 +219,21 @@ function resolveUpstreamPath(path: unknown): string | null {
 
 function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.trim().replace(/\/+$/, '')
+}
+
+/**
+ * Append the upstream path while keeping any query string the operator put in
+ * the Base URL (some gateways carry an API version there). Plain string
+ * concatenation would turn `?v=1` into `?v=1/chat/completions`.
+ */
+function buildUpstreamUrl(baseUrl: string, upstreamPath: string): string | null {
+  try {
+    const url = new URL(normalizeBaseUrl(baseUrl))
+    url.pathname = `${url.pathname.replace(/\/+$/, '')}${upstreamPath}`
+    return url.toString()
+  } catch {
+    return null
+  }
 }
 
 function isHttpBaseUrl(baseUrl: string): boolean {
@@ -281,25 +314,52 @@ function isAuthorizedProxyRequest(request: IncomingMessage, proxyToken: string):
   return false
 }
 
-function hostMatchesAllowlistEntry(host: string, entry: string): boolean {
-  if (entry.startsWith('*.')) {
-    const suffix = entry.slice(1) // '.example.com'
-    return host.endsWith(suffix) && host.length > suffix.length
+function splitAllowlistEntry(entry: string): { hostname: string; port: string | null } {
+  const bracketed = /^\[([^\]]+)\](?::(\d+))?$/.exec(entry)
+  if (bracketed) {
+    return { hostname: bracketed[1], port: bracketed[2] ?? null }
   }
-  return host === entry
+  const firstColon = entry.indexOf(':')
+  if (firstColon > 0 && firstColon === entry.lastIndexOf(':')) {
+    return { hostname: entry.slice(0, firstColon), port: entry.slice(firstColon + 1) }
+  }
+  return { hostname: entry, port: null }
+}
+
+/**
+ * Compare the hostname and port separately: `URL.host` includes a non-default
+ * port, so `*.example.com` could never match `api.example.com:8443` and
+ * `api.openai.com:443` never matched the normalised `api.openai.com`.
+ * An entry without a port only allows the scheme's default port.
+ */
+function hostMatchesAllowlistEntry(url: URL, entry: string): boolean {
+  const { hostname: entryHost, port: entryPort } = splitAllowlistEntry(entry)
+  const effectivePort = url.port || (url.protocol === 'https:' ? '443' : '80')
+  if (entryPort === null) {
+    if (url.port !== '') return false
+  } else if (entryPort !== effectivePort) {
+    return false
+  }
+  const hostname = url.hostname.toLowerCase()
+  if (entryHost.startsWith('*.')) {
+    const suffix = entryHost.slice(1) // '.example.com'
+    return hostname.endsWith(suffix) && hostname.length > suffix.length
+  }
+  return hostname === entryHost
 }
 
 function resolveAllowedHostError(upstreamUrl: string, allowedHosts: string[]): string | null {
   if (allowedHosts.length === 0) {
     return null
   }
-  let host: string | null = null
+  let url: URL
   try {
-    host = new URL(upstreamUrl).host.toLowerCase()
+    url = new URL(upstreamUrl)
   } catch {
     return 'Upstream URL is invalid.'
   }
-  if (host && allowedHosts.some((entry) => hostMatchesAllowlistEntry(host, entry))) {
+  const host = url.host.toLowerCase()
+  if (allowedHosts.some((entry) => hostMatchesAllowlistEntry(url, entry))) {
     return null
   }
   return `Upstream host "${host}" is not in the allowed hosts list.`
@@ -319,6 +379,10 @@ function readRequestBody(request: IncomingMessage, maxBodyBytes: number): Promis
       bodyBytes += Buffer.byteLength(chunk, 'utf8')
       if (bodyBytes > maxBodyBytes) {
         tooLarge = true
+        body = ''
+        // Keep the socket flowing so the 413 response can be written; the
+        // remaining bytes are discarded instead of being buffered.
+        request.resume()
         reject(new RequestBodyTooLargeError())
         return
       }
@@ -386,10 +450,17 @@ async function forwardUpstreamResponse(
         break
       }
       if (value) {
-        response.write(Buffer.from(value))
+        if (response.destroyed) {
+          break
+        }
+        if (!response.write(Buffer.from(value))) {
+          await waitForDrain(response)
+        }
       }
     }
-    response.end()
+    if (!response.destroyed) {
+      response.end()
+    }
   } catch (caught) {
     if (!response.destroyed) {
       response.destroy(caught instanceof Error ? caught : new Error(String(caught)))
@@ -403,6 +474,20 @@ async function forwardUpstreamResponse(
 function sendJson(response: ServerResponse, statusCode: number, body: unknown): void {
   response.writeHead(statusCode, { 'Content-Type': 'application/json' })
   response.end(JSON.stringify(body))
+}
+
+function waitForDrain(response: ServerResponse): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      response.off('drain', done)
+      response.off('close', done)
+      response.off('error', done)
+      resolve()
+    }
+    response.once('drain', done)
+    response.once('close', done)
+    response.once('error', done)
+  })
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

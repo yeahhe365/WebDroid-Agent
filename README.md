@@ -185,10 +185,11 @@ npm start              # 启动 Node 服务
 在已安装依赖的仓库根目录运行以下命令。
 
 ```bash
-npm run build:proxy
-npm run verify:proxy
+npm run build:nas
 npm start
 ```
+
+`build:nas` 依次编译服务端、构建代理版前端并运行 `verify:proxy`，确认产物里确实包含代理路由和压缩资源。
 
 代理版同时生成 `dist/` 和 `dist-server/`，并为较大的 JS、CSS、SVG 生成 Brotli 和 gzip 文件。发布时一起更新这两个目录，并保留项目的 ESM 配置（`package.json` 中的 `"type": "module"`）。从其他设备访问 NAS 时，WebUSB 需要可信的 HTTPS 地址。
 
@@ -355,6 +356,8 @@ canonical JSON 推荐使用的标准动作：
 - 清空后输入、中文和复杂字符：使用 ADB Keyboard 或 AutoGLM Keyboard 广播模式输入。
 - 剪贴板：`set_clipboard` 会保存一份本地 WebDroid 剪贴板并尝试调用 `cmd clipboard set`；`paste` 优先用本地剪贴板通过当前输入通道写入焦点框。
 - ADB Keyboard 模式要求设备上已安装并启用 `com.android.adbkeyboard/.AdbIME`；设备面板提供安装和启用入口。
+- 手机提示被其他程序占用时，常见原因是本机的 `adb` 服务、Android Studio、scrcpy 或另一个浏览器标签页已经占用了 USB 调试接口。关闭占用的程序，或在本机运行 `adb kill-server` 后重新连接。未通过 ADB 授权时，请在手机弹窗中确认「允许 USB 调试」。
+- 没有可用序列号的手机只按当前 USB 连接识别：可以同时连接多台，但拔出后重新插入会被当作新设备，任务绑定也不会跨连接保留。
 - 每个设备动作执行后至少等待 `Action settle`，再以亮度网格轮询画面，达到稳定阈值或用完最多三倍等待预算后继续。这是时间提示，不代表控件状态已经改变；要判断动作效果仍看新的屏幕观察。
 
 ## 屏幕观测与自检

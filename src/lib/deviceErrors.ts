@@ -15,6 +15,10 @@ function messageForCode(code: DeviceBackendErrorCode, copy: AppCopy): string {
       return copy.deviceAlreadyConnected
     case 'device-busy':
       return copy.deviceErrorBusy
+    case 'usb-open-failed':
+      return copy.deviceErrorUsbOpenFailed
+    case 'auth-failed':
+      return copy.deviceErrorAuthFailed
     case 'no-device-selected':
       return copy.deviceErrorNoDeviceSelected
     case 'device-not-connected':

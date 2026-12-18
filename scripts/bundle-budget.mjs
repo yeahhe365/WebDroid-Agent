@@ -20,7 +20,9 @@ const BUDGETS = {
   chunk: Number(process.env.BUNDLE_BUDGET_CHUNK_KB ?? 500),
   // Track the on-demand tools separately as well as in the aggregate.
   studio: 88,
-  total: Number(process.env.BUNDLE_BUDGET_TOTAL_KB ?? 1216),
+  // Raised from 1216 KiB after adding the USB/auth error copy and the
+  // accessible send-button labels; leave room for one small copy change.
+  total: Number(process.env.BUNDLE_BUDGET_TOTAL_KB ?? 1232),
 }
 
 /** The chunk the browser needs before the app can paint anything useful. */

@@ -630,6 +630,8 @@ export const EN_US_COPY = {
   deviceErrorNotConnected: 'Connect an Android device first.',
   deviceErrorInvalidScreenshot: 'The screenshot data was invalid. Try again.',
   deviceErrorBusy: 'This phone is being used by another program (such as adb, Android Studio, scrcpy, or another browser tab). Close it or run adb kill-server, then try again.',
+  deviceErrorUsbOpenFailed: 'Could not open the USB connection. Reconnect the cable or close programs using the device, then try again.',
+  deviceErrorAuthFailed: 'ADB authorization failed. Confirm the "Allow USB debugging" prompt on the phone, then try again.',
   deviceAlreadyConnected: 'This phone is already connected. Select it in Devices.',
   deviceSelectionCancelled: 'Device selection cancelled',
   crashMessage: 'Something went wrong while starting the app. Reloading usually fixes it.',

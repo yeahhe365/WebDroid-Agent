@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { OpenAiClientError } from './openAiErrors'
-import { withModelRequestTimeout } from './modelRequestTimeout'
+import { touchModelRequest, withModelRequestTimeout } from './modelRequestTimeout'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -70,6 +70,36 @@ describe('withModelRequestTimeout', () => {
     await expect(
       withModelRequestTimeout(async () => 'ok', { timeoutMs: 10 }),
     ).resolves.toBe('ok')
+  })
+
+  it('keeps a streaming response alive while chunks keep arriving', async () => {
+    vi.useFakeTimers()
+    const request = withModelRequestTimeout(async (signal) => {
+      for (let chunk = 0; chunk < 5; chunk += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        touchModelRequest(signal)
+      }
+      return 'done'
+    }, { timeoutMs: 100 })
+
+    await vi.advanceTimersByTimeAsync(400)
+    await expect(request).resolves.toBe('done')
+  })
+
+  it('still aborts when a stream goes silent for the full timeout', async () => {
+    vi.useFakeTimers()
+    const request = withModelRequestTimeout(async (signal) => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      touchModelRequest(signal)
+      return waitForAbort(signal)
+    }, { timeoutMs: 100 })
+    const assertion = expect(request).rejects.toThrow('timed out after 100ms.')
+
+    await vi.advanceTimersByTimeAsync(30)
+    await vi.advanceTimersByTimeAsync(99)
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+    await vi.advanceTimersByTimeAsync(1)
+    await assertion
   })
 
   it('detaches its parent abort listener once the run settles', async () => {

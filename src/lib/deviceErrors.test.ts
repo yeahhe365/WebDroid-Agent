@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DeviceBackendError } from '../adapters/deviceTypes'
+import { DeviceBackendError, type DeviceBackendErrorCode } from '../adapters/deviceTypes'
 import { parsePngSize } from '../adapters/deviceParsers'
 import { APP_COPY } from './appCopy'
 import { deviceErrorCode, localizedErrorMessage } from './deviceErrors'
@@ -28,13 +28,16 @@ describe('device error localization', () => {
   })
 
   it('covers every code the adapter can raise', () => {
-    const codes = [
+    const codes: DeviceBackendErrorCode[] = [
       'webusb-unavailable',
       'no-device-selected',
+      'device-already-connected',
       'device-not-connected',
       'device-busy',
+      'usb-open-failed',
+      'auth-failed',
       'invalid-screenshot',
-    ] as const
+    ]
 
     const messages = codes.map((code) =>
       localizedErrorMessage(new DeviceBackendError('raw', 'io', code), zh),

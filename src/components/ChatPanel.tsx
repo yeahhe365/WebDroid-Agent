@@ -784,7 +784,7 @@ export function ChatPanel({
                 type="submit"
                 disabled={chatIsEmpty || submissionBlocked}
                 title={offlineQueue ? copy.chatQueueOffline : staleSupplementSelected ? copy.chatSupplementUnavailable : submissionBlocked ? copy.waitForCurrentRun : chatIsEmpty ? copy.typeMessageFirst : copy.send}
-                aria-label={copy.send}
+                aria-label={offlineQueue ? copy.chatQueueOffline : staleSupplementSelected ? copy.chatSupplementUnavailable : submissionBlocked ? copy.waitForCurrentRun : chatIsEmpty ? copy.typeMessageFirst : copy.send}
                 className="chat-send"
               >
                 <ArrowUp size={20} />

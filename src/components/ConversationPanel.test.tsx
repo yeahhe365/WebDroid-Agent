@@ -109,7 +109,7 @@ describe('ConversationPanel', () => {
     expect((title as HTMLElement).querySelector('.panel-title-main > svg')).toBeNull()
     expect(within(title as HTMLElement).getByRole('button', { name: /new chat/i })).toBeTruthy()
 
-    const sendButton = screen.getByRole('button', { name: /^send$/i })
+    const sendButton = screen.getByRole('button', { name: 'Type a message first.' })
     expect(sendButton.closest('.chat-composer')).toBeTruthy()
     expect(sendButton.closest('.chat-input-actions')).toBeTruthy()
     expect(document.querySelector('.chat-empty')).toBeNull()
@@ -637,7 +637,9 @@ describe('ConversationPanel', () => {
       fireEvent.keyDown(input, { key: 'Enter' })
       expect(onSubmitChatMessage).not.toHaveBeenCalled()
       expect(input).toHaveProperty('value', 'Keep this draft')
-      const button = screen.getByRole('button', { name: id === 'run-agent' ? 'Stopping…' : 'Send' })
+      const button = screen.getByRole('button', {
+        name: id === 'run-agent' ? 'Stopping…' : 'Wait for the current run to finish.',
+      })
       expect(button).toHaveProperty('disabled', true)
     },
   )
@@ -762,7 +764,7 @@ describe('ConversationPanel', () => {
     expect(composer.getAttribute('placeholder')).toBe(deviceConnected ? copy.chatPlaceholderNeedsModel : copy.chatPlaceholderNeedsDevice)
     fireEvent.change(composer, { target: { value: 'Open calendar' } })
     fireEvent.keyDown(composer, { key: 'Enter' })
-    expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('button', { name: copy.chatQueueOffline })).toHaveProperty('disabled', true)
     expect(composer).toHaveProperty('value', 'Open calendar')
     expect(onSubmitChatMessage).not.toHaveBeenCalled()
   })
@@ -983,7 +985,7 @@ describe('ConversationPanel', () => {
   it('explains disabled chat without showing advanced run actions or an inert execute button', () => {
     renderConversationPanel()
 
-    expect(screen.getByRole('button', { name: /^send$/i }).getAttribute('title')).toBe(
+    expect(screen.getByRole('button', { name: 'Type a message first.' }).getAttribute('title')).toBe(
       'Type a message first.',
     )
     expect(screen.queryByText('Advanced/debug')).toBeNull()

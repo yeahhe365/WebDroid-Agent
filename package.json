@@ -11,6 +11,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build && node scripts/bundle-budget.mjs",
     "build:proxy": "tsc -b && node scripts/build-proxy.mjs && node scripts/bundle-budget.mjs",
+    "build:nas": "npm run build:server && npm run build:proxy && npm run verify:proxy",
     "verify:proxy": "node scripts/verify-proxy.mjs",
     "build:budget": "node scripts/bundle-budget.mjs",
     "build:server": "tsc -b tsconfig.server.json",

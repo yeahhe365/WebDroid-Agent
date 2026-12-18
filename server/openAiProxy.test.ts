@@ -314,6 +314,61 @@ describe('createOpenAiProxyHandler', () => {
     expect(fetcher).toHaveBeenCalledTimes(1)
   })
 
+  it('matches wildcard and explicit-port allowlist entries on hostname and port', async () => {
+    const fetcher = vi.fn(async () => new Response('{"ok":true}', { status: 200 }))
+    const proxyUrl = await listen(
+      createOpenAiProxyHandler(fetcher as unknown as typeof fetch, {
+        allowedHosts: ['*.example.com:8443', 'api.openai.com:443'],
+      }),
+    )
+    const call = (baseUrl: string) => fetch(`${proxyUrl}/api/openai/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        baseUrl,
+        apiKey: 'secret',
+        payload: { model: 'agent-model' },
+      }),
+    })
+
+    expect((await call('https://api.example.com:8443/v1')).status).toBe(200)
+    // The URL parser drops the default port; the entry still names it.
+    expect((await call('https://api.openai.com/v1')).status).toBe(200)
+    expect((await call('https://api.example.com/v1')).status).toBe(403)
+    expect((await call('https://example.com:8443/v1')).status).toBe(403)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it('refuses upstream redirects instead of following them off the allowlist', async () => {
+    const fetcher = vi.fn(async () => new Response(null, {
+      status: 302,
+      headers: { Location: 'http://169.254.169.254/latest/meta-data/' },
+    }))
+    const proxyUrl = await listen(
+      createOpenAiProxyHandler(fetcher as unknown as typeof fetch, {
+        allowedHosts: ['api.example.com'],
+      }),
+    )
+
+    const response = await fetch(`${proxyUrl}/api/openai/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: 'secret',
+        payload: { model: 'agent-model' },
+      }),
+    })
+
+    expect(response.status).toBe(502)
+    const body = (await response.json()) as { error?: { message?: string } }
+    expect(body.error?.message).toMatch(/redirect/i)
+    expect(fetcher).toHaveBeenCalledWith(
+      'https://api.example.com/v1/chat/completions',
+      expect.objectContaining({ redirect: 'manual' }),
+    )
+  })
+
   it('aborts the upstream model request when the client disconnects', async () => {
     let upstreamSignal: AbortSignal | null | undefined
     const upstreamStarted = deferred<void>()

@@ -7,7 +7,7 @@ import { WebAdbDeviceBackend } from './webAdbBackend'
 const mock = vi.hoisted(() => {
   class DeviceBusyError extends Error {
     constructor() {
-      super('The device is already in used by another program')
+      super('The device is already in use by another program')
     }
   }
   return { requestDevice: vi.fn(), authenticate: vi.fn(), DeviceBusyError }
@@ -59,15 +59,13 @@ describe('WebADB connection isolation', () => {
     expect(mock.authenticate).toHaveBeenLastCalledWith(expect.objectContaining({ serial }))
   })
 
-  it.each([['18d1x4ee7', undefined, ''], ['  ABC  ', '  ABC  ', 'ABC']])(
-    'checks the normalized USB identity before opening transport %s', async (serial, serialNumber, excluded) => {
-      const open = vi.fn()
-      mock.requestDevice.mockResolvedValueOnce({ serial, raw: { serialNumber }, name: 'Phone', connect: open })
-      await expect(new WebAdbDeviceBackend().connect(new Set([excluded])))
-        .rejects.toMatchObject({ code: 'device-already-connected' })
-      expect(open).not.toHaveBeenCalled()
-    },
-  )
+  it('checks the normalized USB identity before opening transport', async () => {
+    const open = vi.fn()
+    mock.requestDevice.mockResolvedValueOnce({ serial: '  ABC  ', raw: { serialNumber: '  ABC  ' }, name: 'Phone', connect: open })
+    await expect(new WebAdbDeviceBackend().connect(new Set(['ABC'])))
+      .rejects.toMatchObject({ code: 'device-already-connected' })
+    expect(open).not.toHaveBeenCalled()
+  })
 
   it('rejects an already connected serial before opening USB or authorizing again', async () => {
     const open = vi.fn()
@@ -87,6 +85,62 @@ describe('WebADB connection isolation', () => {
     })
     await expect(new WebAdbDeviceBackend().connect())
       .rejects.toMatchObject({ code: 'device-busy' })
+  })
+
+  it('recognises a plain "already in use" message from a desktop adb server', async () => {
+    mock.requestDevice.mockResolvedValueOnce({
+      serial: 'busy-phone',
+      name: 'Phone',
+      connect: async () => { throw new Error('The interface is already in use by another process') },
+    })
+    await expect(new WebAdbDeviceBackend().connect())
+      .rejects.toMatchObject({ code: 'device-busy' })
+  })
+
+  it('does not report an unrelated USB open failure as a busy device', async () => {
+    mock.requestDevice.mockResolvedValueOnce({
+      serial: 'broken-phone',
+      name: 'Phone',
+      connect: async () => { throw new Error('Access denied') },
+    })
+    const caught = await new WebAdbDeviceBackend().connect().catch((error: unknown) => error)
+    expect(caught).toBeInstanceOf(DeviceBackendError)
+    expect(caught).toMatchObject({ code: 'usb-open-failed' })
+  })
+
+  it('tags a rejected ADB authorization so the UI can explain it', async () => {
+    mock.requestDevice.mockResolvedValueOnce({
+      serial: 'auth-phone',
+      name: 'Phone',
+      connect: async () => ({
+        readable: { cancel: async () => {} },
+        writable: { abort: async () => {} },
+      }),
+    })
+    mock.authenticate.mockRejectedValueOnce(new Error('User rejected the key'))
+    const caught = await new WebAdbDeviceBackend().connect().catch((error: unknown) => error)
+    expect(caught).toBeInstanceOf(DeviceBackendError)
+    expect(caught).toMatchObject({ code: 'auth-failed' })
+  })
+
+  it('does not treat two phones without a serial as the same device', async () => {
+    mock.requestDevice.mockResolvedValueOnce({
+      serial: '',
+      raw: { serialNumber: '' },
+      name: 'Phone',
+      connect: async () => ({}),
+    })
+    mock.authenticate.mockResolvedValueOnce({
+      close: async () => {},
+      disconnected: new Promise<void>(() => {}),
+      subprocess: {
+        noneProtocol: {
+          spawnWaitText: vi.fn().mockResolvedValue(''),
+          spawnWait: vi.fn().mockResolvedValue(new Uint8Array()),
+        },
+      },
+    })
+    await expect(new WebAdbDeviceBackend().connect(new Set(['']))).resolves.toMatchObject({ serial: '' })
   })
 
   it('does not inspect the next phone while settling an acknowledged input', async () => {

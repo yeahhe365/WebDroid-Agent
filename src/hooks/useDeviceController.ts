@@ -12,7 +12,7 @@ import { getInstalledAppDisplayName } from '../adapters/installedApps'
 import { isWebUsbSupported } from '../adapters/webUsbSupport'
 import { createAbortError, throwIfAborted, withAbort } from '../lib/abortSignal'
 import { buildActionPreview } from '../lib/actionPreview'
-import { deviceIdentityKey } from '../lib/deviceIdentity'
+import { deviceIdentityKey, isStableDeviceSerial } from '../lib/deviceIdentity'
 import { deviceErrorCode, localizedErrorMessage } from '../lib/deviceErrors'
 import type { AgentAction } from '../lib/actionTypes'
 import type { AgentSession } from '../lib/agent'
@@ -46,6 +46,7 @@ export type DeviceSnapshotUpdate = {
 
 type ManagedBackend = DeviceBackend & {
   readonly disconnected?: Promise<void>
+  readonly usbDevice?: unknown
   enableAdbKeyboard?(): Promise<string>
   setPreferAdbKeyboard(value: boolean): void
   setTimingConfig(value: DeviceTimingConfig): void
@@ -313,7 +314,11 @@ export function useDeviceController({
       const cleanup = closing.current.get(source)
       if (cleanup) await cleanup.catch(() => undefined)
       if (picker.signal.aborted) return
-      const info = await source.connect(new Set([...phones.current.values()].map(p => p.info.serial)))
+      // Only a real serial can identify a phone. An empty or placeholder serial
+      // is shared by every phone of that model, so it must not exclude others.
+      const info = await source.connect(new Set(
+        [...phones.current.values()].map(p => p.info.serial).filter(isStableDeviceSerial),
+      ))
       const key = await deviceIdentityKey(info.serial, info.name, info.hardware)
       if (picker.signal.aborted) {
         await source.disconnect()
@@ -321,7 +326,8 @@ export function useDeviceController({
       }
       // WebUSB can offer a device that is already authorized. Do not create
       // two targets with indistinguishable serial numbers or reuse its slot.
-      if ([...phones.current.values()].some((p) => p.info.serial === info.serial)) {
+      if (isStableDeviceSerial(info.serial) &&
+          [...phones.current.values()].some((p) => p.info.serial === info.serial)) {
         await source.disconnect()
         throw new Error(`${copy.deviceAlreadyConnected} · ${info.name}`)
       }
@@ -349,9 +355,12 @@ export function useDeviceController({
     // Hardware loss must bypass the busy-task lock, even during a capture.
     const usb = getNavigatorUsb()
     const handleDisconnect = (event: unknown) => {
-      const serial = readUsbDisconnectSerial(event)
+      const { serial, device } = readUsbDisconnectTarget(event)
       for (const phone of phones.current.values()) {
-        if (serial === phone.info.serial) void closePhone(phone).catch(() => undefined)
+        // Phones without a usable serial can only be matched by their USB handle.
+        const sameHandle = device !== null && phone.backend.usbDevice === device
+        const sameSerial = serial !== null && serial === phone.info.serial
+        if (sameHandle || sameSerial) void closePhone(phone).catch(() => undefined)
       }
     }
     const handlePageHide = () => {
@@ -418,7 +427,7 @@ export function useDeviceController({
         const apkBytes = new Uint8Array(await withAbort(response.arrayBuffer(), signal))
         throwIfAborted(signal)
         invalidateInteractiveFrame()
-        details.push(await backend.installAdbKeyboard(apkBytes))
+        details.push(await withAbort(backend.installAdbKeyboard(apkBytes, signal), signal))
       }
 
       throwIfAborted(signal)
@@ -613,10 +622,14 @@ function getNavigatorUsb(): UsbEventTarget | null {
   return usb as UsbEventTarget
 }
 
-function readUsbDisconnectSerial(event: unknown): string | null {
+function readUsbDisconnectTarget(event: unknown): { serial: string | null; device: unknown } {
   if (typeof event !== 'object' || event === null) {
-    return null
+    return { serial: null, device: null }
   }
   const device = (event as { device?: { serialNumber?: unknown } }).device
-  return typeof device?.serialNumber === 'string' ? device.serialNumber.trim() || null : null
+  if (!device) {
+    return { serial: null, device: null }
+  }
+  const serial = typeof device.serialNumber === 'string' ? device.serialNumber.trim() || null : null
+  return { serial, device }
 }

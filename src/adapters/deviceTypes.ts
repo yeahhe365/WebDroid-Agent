@@ -87,7 +87,7 @@ export type DeviceBackend = {
   getScreenTree?(): Promise<DeviceScreenTree>
   getInputMethods?(): Promise<string>
   getInstalledApps?(): Promise<InstalledApp[]>
-  installAdbKeyboard?(apkBytes: Uint8Array): Promise<string>
+  installAdbKeyboard?(apkBytes: Uint8Array, signal?: AbortSignal): Promise<string>
   startScreenBlackout?(): Promise<string>
   stopScreenBlackout?(): Promise<string>
   execute(action: AgentAction, options?: ExecuteActionOptions): Promise<string>
@@ -106,6 +106,8 @@ export type DeviceBackendErrorCode =
   | 'no-device-selected'
   | 'device-already-connected'
   | 'device-busy'
+  | 'usb-open-failed'
+  | 'auth-failed'
   | 'device-not-connected'
   | 'invalid-screenshot'
 

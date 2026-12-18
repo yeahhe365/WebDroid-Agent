@@ -4,6 +4,7 @@ import { AdbDaemonWebUsbDevice, AdbDaemonWebUsbDeviceManager } from '@yume-chan/
 import { ReadableStream } from '@yume-chan/stream-extra'
 import type { AgentAction } from '../lib/actionTypes'
 import { delayWithAbort, isAbortError, throwIfAborted, withAbort } from '../lib/abortSignal'
+import { isStableDeviceSerial } from '../lib/deviceIdentity'
 import { captureLuminanceGrid, waitForSettle } from '../lib/screenSettle'
 import {
   ADB_KEYBOARD_REMOTE_APK_PATH,
@@ -77,6 +78,11 @@ const ADB_KEYBOARD_MISSING_ERROR = [
 
 const DEVICE_READ_RECOVER_AFTER_ATTEMPT = 2
 
+/** The package list changes rarely; a short cache keeps captures fast without hiding new installs. */
+const INSTALLED_APPS_TTL_MS = 30_000
+/** Pushing and installing an APK is slower than an ordinary command, but must still be bounded. */
+const ADB_KEYBOARD_INSTALL_TIMEOUT_MS = 120_000
+
 type ScreenRestore = Partial<ScreenBlackoutRestoreSettings> & {
   pending?: Promise<string>
   incomplete?: boolean
@@ -84,10 +90,12 @@ type ScreenRestore = Partial<ScreenBlackoutRestoreSettings> & {
 
 export class WebAdbDeviceBackend implements DeviceBackend {
   #adb: Adb | null = null
+  #rawDevice: unknown = null
   #deviceInfo: DeviceInfo | null = null
   #preferAdbKeyboard = false
   #timing: DeviceTimingConfig = DEFAULT_DEVICE_TIMING
   #installedApps: InstalledApp[] | null = null
+  #installedAppsFetchedAt = 0
   #stayAwakeRestoreValue: string | null = null
   #screenBlackoutRestoreSettings: ScreenRestore | null = null
   #clipboardText: string | null = null
@@ -103,6 +111,11 @@ export class WebAdbDeviceBackend implements DeviceBackend {
 
   get deviceInfo() {
     return this.#deviceInfo
+  }
+
+  /** The WebUSB handle behind the current connection, for matching unplug events. */
+  get usbDevice(): unknown {
+    return this.#rawDevice
   }
 
   async connect(excludedSerials?: ReadonlySet<string>): Promise<DeviceInfo> {
@@ -134,7 +147,8 @@ export class WebAdbDeviceBackend implements DeviceBackend {
     // Keep that fallback for the transport only. It cannot identify a phone.
     const serial = (device.raw ? device.raw.serialNumber ?? '' : device.serial).trim()
     // A second USB open can claim or release the active phone's interface.
-    if (excludedSerials?.has(serial)) {
+    // Placeholder serials are shared by every phone of a model and identify nothing.
+    if (isStableDeviceSerial(serial) && excludedSerials?.has(serial)) {
       throw new DeviceBackendError('This device is already connected.', 'io', 'device-already-connected')
     }
     const connection = await device.connect().catch((caught: unknown) => {
@@ -142,9 +156,13 @@ export class WebAdbDeviceBackend implements DeviceBackend {
       // scrcpy or another browser tab) has already claimed the ADB interface.
       if (caught instanceof AdbDaemonWebUsbDevice.DeviceBusyError ||
           (caught instanceof Error && /already in use/i.test(caught.message))) {
-        throw new DeviceBackendError('The device is already in used by another program', 'io', 'device-busy')
+        throw new DeviceBackendError('The device is already in use by another program', 'io', 'device-busy')
       }
-      throw caught
+      throw new DeviceBackendError(
+        `Could not open the USB connection: ${caught instanceof Error ? caught.message : String(caught)}`,
+        'io',
+        'usb-open-failed',
+      )
     })
     let transport: AdbDaemonTransport
     try {
@@ -163,11 +181,14 @@ export class WebAdbDeviceBackend implements DeviceBackend {
             `Failed to authorise the ADB connection: ${
               caught instanceof Error ? caught.message : String(caught)
             }`,
+            'io',
+            'auth-failed',
           )
     }
 
     const adb = new Adb(transport)
     this.#adb = adb
+    this.#rawDevice = device.raw ?? null
     // The transport can fail during initialization, before connect resolves
     // and the controller is able to observe the disconnect event.
     void this.#adb.disconnected.catch(() => undefined)
@@ -192,8 +213,10 @@ export class WebAdbDeviceBackend implements DeviceBackend {
     // Stop accepting commands immediately. A lost USB transport can reject
     // close(), but it must never remain the current handle after that.
     this.#adb = null
+    this.#rawDevice = null
     this.#deviceInfo = null
     this.#installedApps = null
+    this.#installedAppsFetchedAt = 0
     this.#clipboardText = null
     // Detach restore data before any await. A new connection can acquire
     // its own settings while this transport is still being cleaned up.
@@ -264,10 +287,15 @@ export class WebAdbDeviceBackend implements DeviceBackend {
   }
 
   async getInstalledApps(): Promise<InstalledApp[]> {
-    if (this.#installedApps) return this.#installedApps
+    if (this.#installedApps && Date.now() - this.#installedAppsFetchedAt < INSTALLED_APPS_TTL_MS) {
+      return this.#installedApps
+    }
     const adb = this.#requireAdb()
     const apps = await this.#readDevice('installed apps', (adb) => this.#readInstalledApps(adb))
-    if (adb === this.#adb) this.#installedApps = apps
+    if (adb === this.#adb) {
+      this.#installedApps = apps
+      this.#installedAppsFetchedAt = Date.now()
+    }
     return apps
   }
 
@@ -469,8 +497,9 @@ export class WebAdbDeviceBackend implements DeviceBackend {
     return [enable.trim(), set.trim()].filter(Boolean).join('\n') || `Enabled ${keyboardIme}`
   }
 
-  async installAdbKeyboard(apkBytes: Uint8Array): Promise<string> {
+  async installAdbKeyboard(apkBytes: Uint8Array, signal?: AbortSignal): Promise<string> {
     const adb = this.#requireAdb()
+    throwIfAborted(signal)
     try {
       await assertAdbKeyboardApk(apkBytes)
     } catch (caught) {
@@ -480,32 +509,49 @@ export class WebAdbDeviceBackend implements DeviceBackend {
     this.#assertCurrentDevice(adb)
     const sync = await adb.sync()
     try {
+      throwIfAborted(signal)
       this.#assertCurrentDevice(adb)
-      await sync.write({
-        filename: ADB_KEYBOARD_REMOTE_APK_PATH,
-        file: bytesToReadableStream(apkBytes),
-        permission: 0o644,
-      })
+      await writeDeviceOnce(
+        () => sync.write({
+          filename: ADB_KEYBOARD_REMOTE_APK_PATH,
+          file: bytesToReadableStream(apkBytes),
+          permission: 0o644,
+        }),
+        'ADB Keyboard upload',
+        signal,
+        ADB_KEYBOARD_INSTALL_TIMEOUT_MS,
+      )
     } finally {
       await sync.dispose().catch(() => undefined)
     }
 
     try {
+      throwIfAborted(signal)
       this.#assertCurrentDevice(adb)
-      const installOutput = await adb.subprocess.noneProtocol.spawnWaitText([
-        'pm',
-        'install',
-        '-r',
-        ADB_KEYBOARD_REMOTE_APK_PATH,
-      ])
+      const installOutput = await writeDeviceOnce(
+        () => adb.subprocess.noneProtocol.spawnWaitText([
+          'pm',
+          'install',
+          '-r',
+          ADB_KEYBOARD_REMOTE_APK_PATH,
+        ]),
+        'ADB Keyboard install',
+        signal,
+        ADB_KEYBOARD_INSTALL_TIMEOUT_MS,
+      )
       this.#assertCurrentDevice(adb, true)
       this.#installedApps = null
+      this.#installedAppsFetchedAt = 0
       return [
         `Pushed ${apkBytes.byteLength} bytes to ${ADB_KEYBOARD_REMOTE_APK_PATH}.`,
         installOutput.trim() || 'pm install completed.',
       ].join('\n')
     } finally {
-      await adb.rm(ADB_KEYBOARD_REMOTE_APK_PATH, { force: true }).catch(() => undefined)
+      await withTimeout(
+        () => adb.rm(ADB_KEYBOARD_REMOTE_APK_PATH, { force: true }),
+        DEFAULT_DEVICE_OPERATION_TIMEOUT_MS,
+        'Remove temporary ADB Keyboard APK',
+      ).catch(() => undefined)
     }
   }
 

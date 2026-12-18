@@ -64,13 +64,14 @@ export function ModelPanel({
     message: string | null
     status: 'testing' | 'ok' | 'error'
   } | null>(null)
-  if (testResult && !sameConnection(testResult.config, modelConfig)) {
-    setTestResult(null)
-  }
-  const testController = testResult?.controller
+  // A result only describes the settings it was produced for. Keep it out of
+  // the render as soon as the form changes, then drop the stale state.
+  const activeTestResult =
+    testResult && sameConnection(testResult.config, modelConfig) ? testResult : null
+  const testController = activeTestResult?.controller
   useEffect(() => () => testController?.abort(), [testController])
-  const testStatus = testResult?.status ?? 'idle'
-  const testMessage = testResult?.message
+  const testStatus = activeTestResult?.status ?? 'idle'
+  const testMessage = activeTestResult?.message
   const providerValue = providerValueFor(modelConfig)
   const isOpenAiPreset = providerValue === 'openai'
   const isQwenPreset = providerValue === 'qwen'
@@ -96,10 +97,13 @@ export function ModelPanel({
     missingModelFieldKeys.add('baseUrl')
   }
   const modelConfigurationReady = missingModelFields.length === 0 && !baseUrlInvalid
-  const modelHeadingStatusLabel = modelConfigurationReady
-    ? copy.modelConfigurationReadyShort
-    : copy.modelConfigurationRequiredNextShort
-  const modelHeadingStatusTone = modelConfigurationReady ? 'ready' : 'warning'
+  // A failed connection test must not keep showing "Ready" next to the error.
+  const modelHeadingStatusLabel = !modelConfigurationReady
+    ? copy.modelConfigurationRequiredNextShort
+    : testStatus === 'error'
+      ? copy.modelTestFailure
+      : copy.modelConfigurationReadyShort
+  const modelHeadingStatusTone = modelConfigurationReady && testStatus !== 'error' ? 'ready' : 'warning'
   const modelFieldClassName = (key: RequiredModelFieldKey) =>
     missingModelFieldKeys.has(key) ? 'model-settings-field missing' : 'model-settings-field'
   async function handleTestConnection() {

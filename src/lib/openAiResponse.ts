@@ -1,4 +1,5 @@
 import { OpenAiClientError } from './openAiErrors'
+import { touchModelRequest } from './modelRequestTimeout'
 import type { ModelTokenUsage } from './openAiTypes'
 
 function checkChatFinish(reason: unknown) {
@@ -176,6 +177,7 @@ export async function readStreamingModelText<T>(
     while (true) {
       const { done, value } = await reader.read()
       signal?.throwIfAborted()
+      if (value) touchModelRequest(signal)
       buffer += decoder.decode(value, { stream: !done })
       const lines = buffer.split(/\r?\n/)
       buffer = lines.pop() ?? ''
