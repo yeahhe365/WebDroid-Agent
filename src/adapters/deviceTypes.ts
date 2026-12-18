@@ -105,6 +105,7 @@ export type DeviceBackendErrorCode =
   | 'webusb-unavailable'
   | 'no-device-selected'
   | 'device-already-connected'
+  | 'device-busy'
   | 'device-not-connected'
   | 'invalid-screenshot'
 

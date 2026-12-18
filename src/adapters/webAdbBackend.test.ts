@@ -4,8 +4,16 @@ import { DeviceBackendError, INPUT_METHOD_RESTORE_WARNING } from './deviceTypes'
 import { parseUiAutomatorDumpXml } from './uiAutomator'
 import { WebAdbDeviceBackend } from './webAdbBackend'
 
-const mock = vi.hoisted(() => ({ requestDevice: vi.fn(), authenticate: vi.fn() }))
+const mock = vi.hoisted(() => {
+  class DeviceBusyError extends Error {
+    constructor() {
+      super('The device is already in used by another program')
+    }
+  }
+  return { requestDevice: vi.fn(), authenticate: vi.fn(), DeviceBusyError }
+})
 vi.mock('@yume-chan/adb-daemon-webusb', () => ({
+  AdbDaemonWebUsbDevice: { DeviceBusyError: mock.DeviceBusyError },
   AdbDaemonWebUsbDeviceManager: { BROWSER: { requestDevice: mock.requestDevice } },
 }))
 vi.mock('@yume-chan/adb-credential-web', () => ({ default: class {} }))
@@ -69,6 +77,16 @@ describe('WebADB connection isolation', () => {
       .rejects.toMatchObject({ code: 'device-already-connected' })
     expect(open).not.toHaveBeenCalled()
     expect(mock.authenticate).toHaveBeenCalledTimes(previousCalls)
+  })
+
+  it('reports when another program already holds the USB interface', async () => {
+    mock.requestDevice.mockResolvedValueOnce({
+      serial: 'busy-phone',
+      name: 'Phone',
+      connect: async () => { throw new mock.DeviceBusyError() },
+    })
+    await expect(new WebAdbDeviceBackend().connect())
+      .rejects.toMatchObject({ code: 'device-busy' })
   })
 
   it('does not inspect the next phone while settling an acknowledged input', async () => {

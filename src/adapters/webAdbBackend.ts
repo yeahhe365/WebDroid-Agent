@@ -1,6 +1,6 @@
 import { Adb, AdbDaemonTransport } from '@yume-chan/adb'
 import AdbWebCredentialStore from '@yume-chan/adb-credential-web'
-import { AdbDaemonWebUsbDeviceManager } from '@yume-chan/adb-daemon-webusb'
+import { AdbDaemonWebUsbDevice, AdbDaemonWebUsbDeviceManager } from '@yume-chan/adb-daemon-webusb'
 import { ReadableStream } from '@yume-chan/stream-extra'
 import type { AgentAction } from '../lib/actionTypes'
 import { delayWithAbort, isAbortError, throwIfAborted, withAbort } from '../lib/abortSignal'
@@ -137,7 +137,15 @@ export class WebAdbDeviceBackend implements DeviceBackend {
     if (excludedSerials?.has(serial)) {
       throw new DeviceBackendError('This device is already connected.', 'io', 'device-already-connected')
     }
-    const connection = await device.connect()
+    const connection = await device.connect().catch((caught: unknown) => {
+      // Another program (for example a desktop `adb` server, Android Studio,
+      // scrcpy or another browser tab) has already claimed the ADB interface.
+      if (caught instanceof AdbDaemonWebUsbDevice.DeviceBusyError ||
+          (caught instanceof Error && /already in use/i.test(caught.message))) {
+        throw new DeviceBackendError('The device is already in used by another program', 'io', 'device-busy')
+      }
+      throw caught
+    })
     let transport: AdbDaemonTransport
     try {
       transport = await AdbDaemonTransport.authenticate({

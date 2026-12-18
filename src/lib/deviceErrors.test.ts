@@ -32,6 +32,7 @@ describe('device error localization', () => {
       'webusb-unavailable',
       'no-device-selected',
       'device-not-connected',
+      'device-busy',
       'invalid-screenshot',
     ] as const
 

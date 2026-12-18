@@ -624,6 +624,7 @@ export const ZH_CN_COPY = {
   deviceErrorNoDeviceSelected: '没有选择 Android 设备。',
   deviceErrorNotConnected: '请先连接 Android 设备。',
   deviceErrorInvalidScreenshot: '截图数据无效，请重试。',
+  deviceErrorBusy: '手机正被另一个程序占用（常见于 adb、Android Studio、scrcpy 或其他浏览器标签页）。请关闭占用的程序或运行 adb kill-server 后重试。',
   deviceAlreadyConnected: '该设备已连接，请在设备管理中选择它。',
   deviceSelectionCancelled: '已取消选择设备',
   crashMessage: '应用启动时出错了，刷新页面通常可以恢复。',
